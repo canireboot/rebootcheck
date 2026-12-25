@@ -1,0 +1,178 @@
+package checks
+
+import (
+	"testing"
+	"time"
+
+	"github.com/reload2027/rebootcheck/internal/model"
+	"github.com/reload2027/rebootcheck/internal/sys"
+)
+
+func TestCheckBootOrderingCatchesCyclesRacesAndCron(t *testing.T) {
+	env := sys.NewMockEnv()
+	env.Binaries["systemctl"] = "/usr/bin/systemctl"
+	env.Binaries["docker"] = "/usr/bin/docker"
+
+	// ORD-001: sshd binds specific IP without network-online.target & ip_nonlocal_bind=0
+	env.Files["/proc/sys/net/ipv4/ip_nonlocal_bind"] = "0\n"
+	env.Files["/etc/ssh/sshd_config"] = "Port 22\nListenAddress 10.10.0.5\n"
+	env.Commands["systemctl show -p After --value ssh.service"] = sys.CmdResult{ExitCode: 0, Stdout: "network.target auditd.service\n"}
+
+	// ORD-001B: wait-online helpers disabled while a unit waits on network-online.target
+	env.Commands["systemctl is-enabled systemd-networkd-wait-online.service"] = sys.CmdResult{ExitCode: 1, Stdout: "disabled\n"}
+	env.Commands["systemctl is-enabled NetworkManager-wait-online.service"] = sys.CmdResult{ExitCode: 1, Stdout: "disabled\n"}
+	env.Commands["systemctl is-enabled ifupdown-wait-online.service"] = sys.CmdResult{ExitCode: 1, Stdout: "disabled\n"}
+
+	// ORD-002 (cycle A -> B -> A) & ORD-002B (missing ExecStart) & ORD-003 (NFS mount without RequiresMountsFor)
+	// & ORD-004 (/run/myapp without RuntimeDirectory) & ORD-005 (Requires without After) & ORD-005B (co-located DB)
+	env.Files["/proc/mounts"] = "10.0.0.9:/exports/media /mnt/nas nfs4 rw 0 0\n"
+	env.Files["/etc/systemd/system/alpha.service"] = `[Unit]
+Description=Alpha service
+After=beta.service network-online.target
+Requires=redis-server.service
+[Service]
+WorkingDirectory=/mnt/nas/app
+PIDFile=/run/alpha/alpha.pid
+ExecStart=/opt/alpha/missing-bin --db=postgres://localhost:5432/prod
+[Install]
+WantedBy=multi-user.target
+`
+	env.Files["/etc/systemd/system/beta.service"] = `[Unit]
+Description=Beta service
+After=alpha.service
+[Service]
+ExecStart=/usr/bin/true
+[Install]
+WantedBy=multi-user.target
+`
+	env.Files["/usr/bin/true"] = ""
+	env.Commands["systemctl list-units --type=service --state=running --no-legend --plain --no-pager"] = sys.CmdResult{
+		ExitCode: 0,
+		Stdout:   "postgresql.service loaded active running PostgreSQL\nredis-server.service loaded active running Redis\n",
+	}
+
+	// ORD-006: @reboot cron racing network without sleep
+	env.Files["/etc/crontab"] = "@reboot root /usr/bin/autossh -M 0 -N tunnel\n"
+
+	// ORD-007: docker enabled with empty resolv.conf
+	env.Commands["systemctl is-enabled docker.service"] = sys.CmdResult{ExitCode: 0, Stdout: "enabled\n"}
+	env.Files["/etc/resolv.conf"] = "   \n"
+
+	findings, _ := CheckBootOrdering(env, model.HostInfo{})
+	for _, want := range []string{"ORD-001", "ORD-001B", "ORD-002", "ORD-002B", "ORD-003", "ORD-004", "ORD-005", "ORD-005B", "ORD-006", "ORD-007"} {
+		if !hasFindingID(findings, want) {
+			t.Fatalf("expected ordering finding %s, got %+v", want, findings)
+		}
+	}
+}
+
+func TestVeteranPersistenceAndBootArtifactChecks(t *testing.T) {
+	env := sys.NewMockEnv()
+	env.Root = true
+
+	// FS-014 volatile device names in fstab + FS-013 unpersisted swapfile
+	env.Dirs["/dev/disk/by-uuid"] = []string{}
+	env.Files["/dev/sdb1"] = ""
+	env.Files["/etc/fstab"] = "/dev/sdb1 /mnt/data ext4 defaults 0 2\n"
+	env.Files["/proc/mounts"] = "/dev/sdb1 /mnt/data ext4 rw 0 0\n"
+	env.Files["/proc/swaps"] = "Filename\tType\tSize\tUsed\tPriority\n/swapfile\tfile\t2097148\t0\t-2\n"
+
+	fsFindings, _ := CheckFstab(env, model.HostInfo{})
+	if !hasFindingID(fsFindings, "FS-014") {
+		t.Fatalf("expected FS-014 volatile dev name, got %+v", fsFindings)
+	}
+	mFindings, _ := CheckActiveMounts(env, model.HostInfo{})
+	if !hasFindingID(mFindings, "FS-013") {
+		t.Fatalf("expected FS-013 unpersisted swapfile, got %+v", mFindings)
+	}
+
+	// BOOT-008 stale initramfs, BOOT-008B stale grub.cfg, BOOT-009 /.autorelabel
+	tOld := time.Unix(1700000000, 0)
+	tNew := time.Unix(1700003600, 0)
+	env.Dirs["/boot"] = []string{"vmlinuz-6.8.0", "initrd.img-6.8.0"}
+	env.Files["/boot/initrd.img-6.8.0"] = "img"
+	env.ModTimes["/boot/initrd.img-6.8.0"] = tOld
+	env.Files["/etc/crypttab"] = "cryptroot UUID=1234 none luks\n"
+	env.ModTimes["/etc/crypttab"] = tNew
+	env.Files["/boot/grub/grub.cfg"] = "menuentry 'Linux' {}\n"
+	env.ModTimes["/boot/grub/grub.cfg"] = tOld
+	env.Files["/etc/default/grub"] = "GRUB_CMDLINE_LINUX=\"intel_iommu=on\"\n"
+	env.ModTimes["/etc/default/grub"] = tNew
+	env.Files["/.autorelabel"] = ""
+
+	bootFindings, _ := CheckBootIntegrity(env, model.HostInfo{Kernel: "6.8.0"})
+	for _, want := range []string{"BOOT-008", "BOOT-008B", "BOOT-009"} {
+		if !hasFindingID(bootFindings, want) {
+			t.Fatalf("expected boot finding %s, got %+v", want, bootFindings)
+		}
+	}
+
+	// SVC-006 dual web servers + SVC-007 broken daemon.json/nginx + SVC-008 missing [Install]
+	env.Binaries["systemctl"] = "/usr/bin/systemctl"
+	env.Binaries["nginx"] = "/usr/sbin/nginx"
+	env.Files["/etc/docker/daemon.json"] = `{ "log-driver": "json-file", }`
+	env.Files["/etc/nginx/nginx.conf"] = "invalid {"
+	env.Commands["nginx -t"] = sys.CmdResult{ExitCode: 1, Stderr: "nginx: [emerg] unexpected end of file"}
+	env.Files["/etc/systemd/system/custom-worker.service"] = "[Unit]\nDescription=Worker\n[Service]\nExecStart=/bin/true\n"
+	env.Commands["systemctl --failed --no-legend --plain --no-pager"] = sys.CmdResult{ExitCode: 0, Stdout: ""}
+	env.Commands["systemctl list-units --type=service --state=running --no-legend --plain --no-pager"] = sys.CmdResult{ExitCode: 0, Stdout: "nginx.service loaded active running\n"}
+	env.Commands["systemctl list-unit-files --type=service --no-legend --plain --no-pager"] = sys.CmdResult{ExitCode: 0, Stdout: "nginx.service enabled enabled\napache2.service enabled enabled\n"}
+	env.Commands["systemctl show --property=NeedDaemonReload --value --type=service --state=running"] = sys.CmdResult{ExitCode: 0, Stdout: "no\n"}
+
+	svcFindings, _ := CheckSystemdAndLocks(env, model.HostInfo{IsRoot: true})
+	for _, want := range []string{"SVC-006", "SVC-007", "SVC-007B", "SVC-008"} {
+		if !hasFindingID(svcFindings, want) {
+			t.Fatalf("expected service finding %s, got %+v", want, svcFindings)
+		}
+	}
+
+	// NET-007 unpersisted sysctl + NET-008 unpersisted iptables + NET-009 cloud-init overwrite
+	env.Files["/proc/sys/vm/max_map_count"] = "262144\n"
+	env.Files["/etc/sysctl.conf"] = "# empty\n"
+	env.Binaries["iptables-save"] = "/usr/sbin/iptables-save"
+	env.Commands["iptables-save"] = sys.CmdResult{ExitCode: 0, Stdout: "*filter\n-A INPUT -p tcp --dport 22 -j ACCEPT\nCOMMIT\n"}
+	env.Dirs["/etc/cloud"] = []string{"cloud.cfg"}
+	env.Files["/etc/cloud/cloud.cfg"] = "manage_etc_hosts: true\n"
+	env.Files["/etc/netplan/50-cloud-init.yaml"] = "network:\n  version: 2\n"
+	env.Files["/etc/hosts"] = "127.0.0.1 localhost\n"
+	env.Files["/run/cloud-init/result.json"] = "{}"
+	env.ModTimes["/run/cloud-init/result.json"] = tOld
+	env.ModTimes["/etc/netplan/50-cloud-init.yaml"] = tNew
+	env.ModTimes["/etc/hosts"] = tNew
+
+	netFindings, _ := CheckNetworkAndSSH(env, model.HostInfo{IsRoot: true})
+	for _, want := range []string{"NET-007", "NET-008", "NET-009"} {
+		if !hasFindingID(netFindings, want) {
+			t.Fatalf("expected network finding %s, got %+v", want, netFindings)
+		}
+	}
+
+	// PVE-007 Proxmox TrueNAS/OPNsense missing startup order + PVE-008 LXC bind mount on NFS
+	env.Dirs["/etc/pve"] = []string{"corosync.conf"}
+	env.Binaries["qm"] = "/usr/sbin/qm"
+	env.Binaries["pct"] = "/usr/sbin/pct"
+	env.Files["/proc/mounts"] = "10.0.0.9:/exports/media /mnt/nas nfs4 rw 0 0\n"
+	env.Commands["qm list"] = sys.CmdResult{
+		ExitCode: 0,
+		Stdout: `      VMID NAME                 STATUS     MEM(MB)    BOOTDISK(GB) PID
+       100 truenas-core         running    16384             32.00 1000
+       101 app-server           running     8192             64.00 1001
+`,
+	}
+	env.Files["/etc/pve/qemu-server/100.conf"] = "onboot: 1\nhostpci0: 0000:03:00.0\n"
+	env.Files["/etc/pve/qemu-server/101.conf"] = "onboot: 1\n"
+	env.Commands["pct list"] = sys.CmdResult{
+		ExitCode: 0,
+		Stdout: `VMID       Status     Lock         Name
+201        running                 jellyfin
+`,
+	}
+	env.Files["/etc/pve/lxc/201.conf"] = "onboot: 1\nmp0: /mnt/nas/movies,mp=/media\n"
+
+	pveFindings, _ := CheckVirtAndProxmox(env, model.HostInfo{IsProxmox: true})
+	for _, want := range []string{"PVE-007", "PVE-008"} {
+		if !hasFindingID(pveFindings, want) {
+			t.Fatalf("expected proxmox finding %s, got %+v", want, pveFindings)
+		}
+	}
+}

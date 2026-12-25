@@ -1,0 +1,249 @@
+package common
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/reload2027/rebootcheck/internal/checks/distros"
+	"github.com/reload2027/rebootcheck/internal/model"
+	"github.com/reload2027/rebootcheck/internal/sys"
+)
+
+// CheckSystemdAndLocks checks generic package manager activity/locks (via active distro profiles),
+// failed units, disabled running services, competing web servers, pending daemon-reload,
+// and custom units missing [Install] WantedBy=.
+// Service-specific syntax validators (docker/nginx/haproxy) are run from the services/ package.
+func CheckSystemdAndLocks(env sys.Env, host model.HostInfo, extraServiceFindings ...model.Finding) ([]model.Finding, []model.SkippedItem) {
+	var findings []model.Finding
+	var skipped []model.SkippedItem
+	profiles := distros.ProfilesFor(host)
+
+	// 1. Check active package manager processes & stale lock files from active distro profiles
+	var pkgProcs []string
+	var pkgLocks []string
+	seenProc := make(map[string]bool)
+	seenLock := make(map[string]bool)
+	for _, p := range profiles {
+		for _, proc := range p.PkgManagerProcesses() {
+			if !seenProc[proc] {
+				seenProc[proc] = true
+				pkgProcs = append(pkgProcs, proc)
+			}
+		}
+		for _, lck := range p.PkgManagerLockFiles() {
+			if !seenLock[lck] {
+				seenLock[lck] = true
+				pkgLocks = append(pkgLocks, lck)
+			}
+		}
+	}
+
+	activePkgMgrs := FindProcessesByComm(env, pkgProcs)
+	if len(activePkgMgrs) > 0 {
+		findings = append(findings, model.Finding{
+			ID:          "SVC-001",
+			Category:    model.CategoryServices,
+			Severity:    model.SeverityCritical,
+			Title:       "Package manager upgrade is actively running",
+			Detail:      "Rebooting mid-upgrade interrupts post-install scripts, initramfs generation, or package database updates and can break the OS.",
+			Evidence:    "Running processes: " + strings.Join(activePkgMgrs, ", "),
+			Remediation: "Wait for package operations to complete before rebooting.",
+		})
+	} else {
+		var foundLocks []string
+		for _, lck := range pkgLocks {
+			if env.FileExists(lck) {
+				foundLocks = append(foundLocks, lck)
+			}
+		}
+		if len(foundLocks) > 0 {
+			findings = append(findings, model.Finding{
+				ID:          "SVC-002",
+				Category:    model.CategoryServices,
+				Severity:    model.SeverityWarn,
+				Title:       "Package manager lock file exists on disk",
+				Detail:      "A lock file was found without an active package manager process; a previous upgrade may have crashed.",
+				Evidence:    "Found " + strings.Join(foundLocks, ", "),
+				Remediation: "Verify package database health before rebooting.",
+			})
+		}
+	}
+
+	findings = append(findings, extraServiceFindings...)
+
+	// SVC-008: Custom /etc/systemd/system/*.service units missing [Install] / WantedBy=
+	findings = append(findings, checkCustomUnitsInstallSection(env)...)
+
+	// 2. Check systemd units if systemctl is present
+	if _, err := env.LookPath("systemctl"); err != nil {
+		skipped = append(skipped, model.SkippedItem{CheckID: "services.systemd", Reason: "systemctl not available"})
+		if len(findings) == 0 {
+			findings = append(findings, model.Finding{
+				ID:       "SVC-000",
+				Category: model.CategoryServices,
+				Severity: model.SeverityPass,
+				Title:    "No active package upgrades detected",
+				Detail:   "Package manager processes are idle.",
+			})
+		}
+		return findings, skipped
+	}
+
+	// SVC-003: Failed systemd units
+	failedRes := env.RunCmd(3*time.Second, "systemctl", "--failed", "--no-legend", "--plain", "--no-pager")
+	if failedRes.ExitCode == 0 {
+		var failedUnits []string
+		for _, line := range strings.Split(failedRes.Stdout, "\n") {
+			fields := strings.Fields(line)
+			if len(fields) > 0 && strings.Contains(fields[0], ".") {
+				failedUnits = append(failedUnits, fields[0])
+			}
+		}
+		if len(failedUnits) > 0 {
+			preview := failedUnits
+			if len(preview) > 8 {
+				preview = append(preview[:8], fmt.Sprintf("+%d more", len(failedUnits)-8))
+			}
+			findings = append(findings, model.Finding{
+				ID:          "SVC-003",
+				Category:    model.CategoryServices,
+				Severity:    model.SeverityWarn,
+				Title:       fmt.Sprintf("%d systemd unit(s) are currently in failed state", len(failedUnits)),
+				Detail:      "Pre-existing failed units complicate post-reboot verification and may indicate broken configs that will fail again on boot.",
+				Evidence:    strings.Join(preview, ", "),
+				Remediation: "Inspect with `systemctl --failed` and `journalctl -u <unit> -n 30` before rebooting.",
+			})
+		}
+	}
+
+	// SVC-004 (running but disabled) & SVC-006 (competing web servers enabled)
+	activeRes := env.RunCmd(4*time.Second, "systemctl", "list-units", "--type=service", "--state=running", "--no-legend", "--plain", "--no-pager")
+	unitFilesRes := env.RunCmd(4*time.Second, "systemctl", "list-unit-files", "--type=service", "--no-legend", "--plain", "--no-pager")
+	if activeRes.ExitCode == 0 && unitFilesRes.ExitCode == 0 {
+		unitState := make(map[string]string)
+		for _, line := range strings.Split(unitFilesRes.Stdout, "\n") {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 {
+				unitState[fields[0]] = fields[1]
+			}
+		}
+		var disabledRunning []string
+		for _, line := range strings.Split(activeRes.Stdout, "\n") {
+			fields := strings.Fields(line)
+			if len(fields) == 0 {
+				continue
+			}
+			unit := fields[0]
+			if !strings.HasSuffix(unit, ".service") || strings.Contains(unit, "@") {
+				continue
+			}
+			st, ok := unitState[unit]
+			if ok && (st == "disabled" || st == "masked") {
+				disabledRunning = append(disabledRunning, fmt.Sprintf("%s (%s)", unit, st))
+			}
+		}
+		if len(disabledRunning) > 0 {
+			preview := disabledRunning
+			if len(preview) > 8 {
+				preview = append(preview[:8], fmt.Sprintf("+%d more", len(disabledRunning)-8))
+			}
+			findings = append(findings, model.Finding{
+				ID:          "SVC-004",
+				Category:    model.CategoryServices,
+				Severity:    model.SeverityHigh,
+				Title:       fmt.Sprintf("%d running service(s) are disabled and will NOT auto-start after reboot", len(disabledRunning)),
+				Detail:      "Manually started services that are disabled in systemd will remain stopped after reboot, causing silent service outages.",
+				Evidence:    strings.Join(preview, ", "),
+				Remediation: "Enable services that must survive reboot: `sudo systemctl enable <service>`.",
+			})
+		}
+
+		webServers := []string{"nginx.service", "apache2.service", "httpd.service", "caddy.service", "traefik.service", "lighttpd.service"}
+		var enabledWeb []string
+		for _, ws := range webServers {
+			if unitState[ws] == "enabled" {
+				enabledWeb = append(enabledWeb, ws)
+			}
+		}
+		if len(enabledWeb) > 1 {
+			findings = append(findings, model.Finding{
+				ID:          "SVC-006",
+				Category:    model.CategoryServices,
+				Severity:    model.SeverityHigh,
+				Title:       "Multiple web servers are enabled for boot (port 80/443 collision risk)",
+				Detail:      "When two web servers are both enabled, one will grab port 80/443 first after reboot and cause the intended reverse proxy to fail with 'Address already in use'.",
+				Evidence:    "Both enabled: " + strings.Join(enabledWeb, ", "),
+				Remediation: "Disable the unused server (`sudo systemctl disable <unused-service>`) unless intentionally bound to distinct ports.",
+			})
+		}
+	}
+
+	// SVC-005: Units needing daemon-reload
+	reloadRes := env.RunCmd(2*time.Second, "systemctl", "show", "--property=NeedDaemonReload", "--value", "--type=service", "--state=running")
+	if reloadRes.ExitCode == 0 && strings.Contains(reloadRes.Stdout, "yes") {
+		findings = append(findings, model.Finding{
+			ID:          "SVC-005",
+			Category:    model.CategoryServices,
+			Severity:    model.SeverityWarn,
+			Title:       "Modified systemd unit files on disk have not been reloaded",
+			Detail:      "One or more unit files changed on disk since systemd last loaded them; untested unit changes will take effect on reboot.",
+			Evidence:    "NeedDaemonReload=yes reported by systemd",
+			Remediation: "Run `sudo systemctl daemon-reload` and verify modified unit files with `systemd-analyze verify`.",
+		})
+	}
+
+	if len(findings) == 0 {
+		findings = append(findings, model.Finding{
+			ID:       "SVC-000",
+			Category: model.CategoryServices,
+			Severity: model.SeverityPass,
+			Title:    "Systemd services and package state look clean",
+			Detail:   "No active upgrades, failed units, config syntax errors, or persistence drift found.",
+		})
+	}
+
+	return findings, skipped
+}
+
+func checkCustomUnitsInstallSection(env sys.Env) []model.Finding {
+	files, err := env.Glob("/etc/systemd/system/*.service")
+	if err != nil || len(files) == 0 {
+		return nil
+	}
+
+	var missingInstall []string
+	for _, p := range files {
+		raw, err := env.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		text := string(raw)
+		base := filepath.Base(p)
+		if strings.Contains(base, "@.service") || strings.Contains(text, "Type=oneshot") {
+			continue
+		}
+		if !strings.Contains(text, "WantedBy=") && !strings.Contains(text, "RequiredBy=") {
+			timerPath := strings.TrimSuffix(p, ".service") + ".timer"
+			if env.FileExists(timerPath) {
+				continue
+			}
+			missingInstall = append(missingInstall, base)
+		}
+	}
+
+	if len(missingInstall) == 0 {
+		return nil
+	}
+
+	return []model.Finding{{
+		ID:          "SVC-008",
+		Category:    model.CategoryServices,
+		Severity:    model.SeverityWarn,
+		Title:       "Custom systemd service(s) lack [Install] WantedBy=/RequiredBy= target",
+		Detail:      "A unit without WantedBy= can be started manually with `systemctl start` but cannot be properly enabled to auto-start on reboot.",
+		Evidence:    strings.Join(missingInstall, ", "),
+		Remediation: "Add `[Install]\\nWantedBy=multi-user.target` to the unit file, then run `sudo systemctl daemon-reload && sudo systemctl enable <unit>`.",
+	}}
+}

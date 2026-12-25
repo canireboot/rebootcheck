@@ -1,0 +1,42 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - name: Run tests before release
+        run: go vet ./... && go test -race -count=1 ./...
+
+      - name: Build static Linux amd64 & arm64 release artifacts
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          VER="${VERSION#v}"
+          make VERSION="$VER" release
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            dist/rebootcheck-linux-amd64 \
+            dist/rebootcheck-linux-arm64 \
+            dist/SHA256SUMS \
+            --title "RebootCheck ${GITHUB_REF_NAME}" \
+            --generate-notes
