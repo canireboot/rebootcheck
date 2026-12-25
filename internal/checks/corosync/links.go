@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/reload2027/rebootcheck/internal/model"
-	"github.com/reload2027/rebootcheck/internal/sys"
+	"github.com/canireboot/rebootcheck/internal/model"
+	"github.com/canireboot/rebootcheck/internal/sys"
 )
 
 // KNETLinkStatus summarizes a single Corosync KNET/UDPU link parsed from `corosync-cfgtool -s`.

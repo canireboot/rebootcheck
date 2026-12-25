@@ -1,8 +1,8 @@
 package distros
 
 import (
-	"github.com/reload2027/rebootcheck/internal/model"
-	"github.com/reload2027/rebootcheck/internal/sys"
+	"github.com/canireboot/rebootcheck/internal/model"
+	"github.com/canireboot/rebootcheck/internal/sys"
 )
 
 // SUSEProfile encapsulates openSUSE & SLES specific pre-reboot rules

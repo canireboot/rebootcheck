@@ -6,9 +6,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/reload2027/rebootcheck/internal/checks/distros"
-	"github.com/reload2027/rebootcheck/internal/model"
-	"github.com/reload2027/rebootcheck/internal/sys"
+	"github.com/canireboot/rebootcheck/internal/checks/distros"
+	"github.com/canireboot/rebootcheck/internal/model"
+	"github.com/canireboot/rebootcheck/internal/sys"
 )
 
 // CheckBootIntegrity inspects generic Linux kernel/initramfs/GRUB integrity and delegates

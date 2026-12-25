@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/reload2027/rebootcheck/internal/sys"
+	"github.com/canireboot/rebootcheck/internal/sys"
 )
 
 // DriftGraceSeconds avoids false positives for files touched within seconds of process start.

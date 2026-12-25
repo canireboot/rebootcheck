@@ -6,14 +6,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/reload2027/rebootcheck/internal/checks/ceph"
-	"github.com/reload2027/rebootcheck/internal/checks/common"
-	"github.com/reload2027/rebootcheck/internal/checks/corosync"
-	"github.com/reload2027/rebootcheck/internal/checks/distros"
-	"github.com/reload2027/rebootcheck/internal/checks/proxmox"
-	"github.com/reload2027/rebootcheck/internal/checks/services"
-	"github.com/reload2027/rebootcheck/internal/model"
-	"github.com/reload2027/rebootcheck/internal/sys"
+	"github.com/canireboot/rebootcheck/internal/checks/ceph"
+	"github.com/canireboot/rebootcheck/internal/checks/common"
+	"github.com/canireboot/rebootcheck/internal/checks/corosync"
+	"github.com/canireboot/rebootcheck/internal/checks/distros"
+	"github.com/canireboot/rebootcheck/internal/checks/proxmox"
+	"github.com/canireboot/rebootcheck/internal/checks/services"
+	"github.com/canireboot/rebootcheck/internal/model"
+	"github.com/canireboot/rebootcheck/internal/sys"
 )
 
 // Check defines a single modular pre-reboot audit unit.

@@ -26,11 +26,12 @@ Most Linux reboots succeed — until the one at 2:00 AM that drops a remote host
 ```bash
 # Always inspect install scripts before running, or build from source below
 curl -fsSL https://canireboot.com/install.sh | sh
+sudo rebootcheck
 ```
 
 ### Build from source (zero third-party Go dependencies)
 ```bash
-git clone https://github.com/reload2027/rebootcheck.git
+git clone https://github.com/canireboot/rebootcheck.git
 cd rebootcheck
 make build
 sudo ./bin/rebootcheck

@@ -3,8 +3,8 @@ package proxmox
 import (
 	"testing"
 
-	"github.com/reload2027/rebootcheck/internal/model"
-	"github.com/reload2027/rebootcheck/internal/sys"
+	"github.com/canireboot/rebootcheck/internal/model"
+	"github.com/canireboot/rebootcheck/internal/sys"
 )
 
 func TestProxmoxPmxcfsDrift(t *testing.T) {

@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/reload2027/rebootcheck/internal/checks"
-	"github.com/reload2027/rebootcheck/internal/output"
-	"github.com/reload2027/rebootcheck/internal/sys"
+	"github.com/canireboot/rebootcheck/internal/checks"
+	"github.com/canireboot/rebootcheck/internal/output"
+	"github.com/canireboot/rebootcheck/internal/sys"
 )
 
 func TestOutputStratificationPureLinuxHasZeroProxmoxMentions(t *testing.T) {

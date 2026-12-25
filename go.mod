@@ -1,3 +1,3 @@
-module github.com/reload2027/rebootcheck
+module github.com/canireboot/rebootcheck
 
 go 1.24

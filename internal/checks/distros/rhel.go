@@ -4,8 +4,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/reload2027/rebootcheck/internal/model"
-	"github.com/reload2027/rebootcheck/internal/sys"
+	"github.com/canireboot/rebootcheck/internal/model"
+	"github.com/canireboot/rebootcheck/internal/sys"
 )
 
 // RHELProfile encapsulates RHEL, Rocky Linux, AlmaLinux, Oracle Linux, CentOS, and Fedora rules

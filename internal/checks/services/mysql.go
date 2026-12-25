@@ -6,10 +6,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/reload2027/rebootcheck/internal/checks/common"
-	"github.com/reload2027/rebootcheck/internal/checks/distros"
-	"github.com/reload2027/rebootcheck/internal/model"
-	"github.com/reload2027/rebootcheck/internal/sys"
+	"github.com/canireboot/rebootcheck/internal/checks/common"
+	"github.com/canireboot/rebootcheck/internal/checks/distros"
+	"github.com/canireboot/rebootcheck/internal/model"
+	"github.com/canireboot/rebootcheck/internal/sys"
 )
 
 // CheckMySQLDrift detects MySQL/MariaDB static config drift (DRIFT-006F), live-vs-disk port mismatch

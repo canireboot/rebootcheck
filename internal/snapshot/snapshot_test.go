@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reload2027/rebootcheck/internal/model"
+	"github.com/canireboot/rebootcheck/internal/model"
 )
 
 func TestCompareDetectsRegressionsAfterReboot(t *testing.T) {

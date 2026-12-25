@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/reload2027/rebootcheck/internal/model"
+	"github.com/canireboot/rebootcheck/internal/model"
 )
 
 // RenderMarkdown outputs a structured Markdown report suitable for change tickets, GitHub issues, or Slack.

@@ -5,7 +5,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/reload2027/rebootcheck/internal/model"
+	"github.com/canireboot/rebootcheck/internal/model"
 )
 
 const (

@@ -7,11 +7,11 @@ import (
 	"os"
 	"strings"
 
-	"github.com/reload2027/rebootcheck/internal/checks"
-	"github.com/reload2027/rebootcheck/internal/model"
-	"github.com/reload2027/rebootcheck/internal/output"
-	"github.com/reload2027/rebootcheck/internal/snapshot"
-	"github.com/reload2027/rebootcheck/internal/sys"
+	"github.com/canireboot/rebootcheck/internal/checks"
+	"github.com/canireboot/rebootcheck/internal/model"
+	"github.com/canireboot/rebootcheck/internal/output"
+	"github.com/canireboot/rebootcheck/internal/snapshot"
+	"github.com/canireboot/rebootcheck/internal/sys"
 )
 
 var version = "0.1.0"

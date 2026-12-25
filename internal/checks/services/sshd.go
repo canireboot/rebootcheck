@@ -6,10 +6,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/reload2027/rebootcheck/internal/checks/common"
-	"github.com/reload2027/rebootcheck/internal/checks/distros"
-	"github.com/reload2027/rebootcheck/internal/model"
-	"github.com/reload2027/rebootcheck/internal/sys"
+	"github.com/canireboot/rebootcheck/internal/checks/common"
+	"github.com/canireboot/rebootcheck/internal/checks/distros"
+	"github.com/canireboot/rebootcheck/internal/model"
+	"github.com/canireboot/rebootcheck/internal/sys"
 )
 
 // CheckSSHDSyntaxAndBoot validates `sshd -t` syntax (NET-001/002) and ensures active ssh/sshd

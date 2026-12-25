@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/reload2027/rebootcheck/internal/checks/common"
-	"github.com/reload2027/rebootcheck/internal/model"
-	"github.com/reload2027/rebootcheck/internal/sys"
+	"github.com/canireboot/rebootcheck/internal/checks/common"
+	"github.com/canireboot/rebootcheck/internal/model"
+	"github.com/canireboot/rebootcheck/internal/sys"
 )
 
 // CheckNginxConfigSyntax runs `nginx -t` on root hosts to catch broken on-disk configs (SVC-007B).

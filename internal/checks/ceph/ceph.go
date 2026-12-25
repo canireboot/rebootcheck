@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/reload2027/rebootcheck/internal/model"
-	"github.com/reload2027/rebootcheck/internal/sys"
+	"github.com/canireboot/rebootcheck/internal/model"
+	"github.com/canireboot/rebootcheck/internal/sys"
 )
 
 // ClusterStatus summarizes read-only Ceph cluster metrics parsed from `ceph -s` / `ceph health detail`.

@@ -1,7 +1,7 @@
 package distros
 
 import (
-	"github.com/reload2027/rebootcheck/internal/sys"
+	"github.com/canireboot/rebootcheck/internal/sys"
 )
 
 // ProxmoxProfile encapsulates Proxmox VE OS-layer distro traits (layered on top of DebianProfile),

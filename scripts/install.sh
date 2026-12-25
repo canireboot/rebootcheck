@@ -1,9 +1,9 @@
 #!/usr/bin/env sh
 # RebootCheck installer — strictly read-only single static Linux binary
-# Inspect before running: https://github.com/reload2027/rebootcheck
+# Inspect before running: https://github.com/canireboot/rebootcheck
 set -eu
 
-REPO="${REBOOTCHECK_REPO:-reload2027/rebootcheck}"
+REPO="${REBOOTCHECK_REPO:-canireboot/rebootcheck}"
 VERSION="${REBOOTCHECK_VERSION:-latest}"
 INSTALL_DIR="${INSTALL_DIR:-/usr/local/bin}"
 
@@ -19,7 +19,7 @@ case "$ARCH" in
   x86_64|amd64) ARCH="amd64" ;;
   aarch64|arm64) ARCH="arm64" ;;
   *)
-    echo "Error: unsupported architecture '$ARCH'. Build from source with: go install github.com/reload2027/rebootcheck/cmd/rebootcheck@latest" >&2
+    echo "Error: unsupported architecture '$ARCH'. Build from source with: go install github.com/canireboot/rebootcheck/cmd/rebootcheck@latest" >&2
     exit 1
     ;;
 esac
@@ -55,3 +55,4 @@ fi
 
 echo "Installed rebootcheck to ${INSTALL_DIR}/rebootcheck"
 "${INSTALL_DIR}/rebootcheck" version
+echo "Next: run 'sudo rebootcheck' to assess reboot risk."

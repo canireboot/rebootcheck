@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/reload2027/rebootcheck/internal/checks/distros"
-	"github.com/reload2027/rebootcheck/internal/model"
-	"github.com/reload2027/rebootcheck/internal/sys"
+	"github.com/canireboot/rebootcheck/internal/checks/distros"
+	"github.com/canireboot/rebootcheck/internal/model"
+	"github.com/canireboot/rebootcheck/internal/sys"
 )
 
 // CheckSystemdAndLocks checks generic package manager activity/locks (via active distro profiles),

@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/reload2027/rebootcheck/internal/model"
-	"github.com/reload2027/rebootcheck/internal/sys"
+	"github.com/canireboot/rebootcheck/internal/model"
+	"github.com/canireboot/rebootcheck/internal/sys"
 )
 
 // MountInfoEntry represents one parsed line from /proc/self/mountinfo (or /proc/mounts fallback).

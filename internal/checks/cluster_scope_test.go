@@ -6,11 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reload2027/rebootcheck/internal/checks/ceph"
-	"github.com/reload2027/rebootcheck/internal/checks/corosync"
-	"github.com/reload2027/rebootcheck/internal/checks/proxmox"
-	"github.com/reload2027/rebootcheck/internal/model"
-	"github.com/reload2027/rebootcheck/internal/sys"
+	"github.com/canireboot/rebootcheck/internal/checks/ceph"
+	"github.com/canireboot/rebootcheck/internal/checks/corosync"
+	"github.com/canireboot/rebootcheck/internal/checks/proxmox"
+	"github.com/canireboot/rebootcheck/internal/model"
+	"github.com/canireboot/rebootcheck/internal/sys"
 )
 
 // recordingEnv wraps MockEnv and fails the test immediately if any mutating command is ever attempted.

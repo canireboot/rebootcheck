@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/reload2027/rebootcheck/internal/model"
+	"github.com/canireboot/rebootcheck/internal/model"
 )
 
 // CheckDeletedBinaries flags critical daemons whose /proc/<pid>/exe ends with ` (deleted)` (DRIFT-008).
