@@ -1,40 +1,64 @@
-# RebootCheck
+# CanIReboot (`rebootcheck`)
 
-**Pre-reboot risk assessment for Linux servers & Proxmox VE hosts.**  
-Catch boot blockers, broken `/etc/fstab` entries, missing initramfs images, degraded RAID/ZFS pools, SSH lockouts, and Proxmox cluster quorum loss **before** you type `sudo reboot`.
+**Open-source pre-reboot risk assessment and post-reboot verification CLI for Linux servers and Proxmox VE hosts.**  
+Catch broken `/etc/fstab` entries, missing initramfs images, degraded RAID/ZFS pools, SSH lockout risks, live service config drift, and potential Proxmox/Corosync/Ceph quorum loss **before** you run `sudo reboot` — then compare mounts, services, ports, and guests against a saved baseline after startup.
 
-> Strictly read-only · Single static Go binary · Zero dependencies · MIT Licensed
+> Read-only checks · Single Go binary (Go 1.24 stdlib, zero third-party Go modules) · No CLI telemetry · MIT Licensed
+
+[Official Website](https://canireboot.com/) · [Proxmox VE Checklist](https://canireboot.com/proxmox) · [All 112 Checks](https://canireboot.com/checks) · [Releases](https://github.com/canireboot/rebootcheck/releases)
 
 ---
 
-## Why RebootCheck?
+## Why CanIReboot (`rebootcheck`)?
 
-Most Linux reboots succeed — until the one at 2:00 AM that drops a remote host into emergency mode, breaks a 2-node Proxmox cluster quorum, forgets a manually started `systemd` service, or triggers a Ceph rebalance storm.
+Before planned maintenance, administrators need clear answers to two questions:
+- **Before shutdown:** What could break if I reboot this host?
+- **After startup:** What failed to come back?
 
-**RebootCheck** is a deterministic, zero-dependency preflight engine that audits your Linux host in under 200ms and outputs:
+**`rebootcheck`** is a deterministic, zero-dependency Go CLI (Go 1.24 stdlib, `CGO_ENABLED=0`) that inspects your host read-only and outputs:
 - A **Verdict** (`SAFE`, `CAUTION`, `DO_NOT_REBOOT`) + **Risk Score (0–100)**
-- Exact **Evidence** (offending file, line number, device, or service)
-- Actionable **Remediation** commands
-- Automation-friendly **Exit Codes** (`0` = safe, `1` = caution, `2` = do not reboot)
-- **Pre/Post-Reboot Verification** (`snapshot` & `verify`) to prove every mount, service, listening port, VM, and container came back healthy.
+- Exact **Evidence** (offending file, device, unit, or command output) and any **Skipped Checks** (`skipped_checks`)
+- Actionable **Remediation** guidance
+- Automation-friendly **Exit Codes** (`0` = safe, `1` = caution, `2` = do not reboot or `--strict` caution / failed verify, `3` = invocation error)
+- **Pre/Post-Reboot Verification** (`snapshot` & `verify`) to compare mounts, backing filesystems, systemd services, listening ports, addresses, VMs/LXCs, and containers after boot.
 
 ---
 
 ## Quick Start
 
-### Install (Linux amd64 / arm64, SHA-256 verified)
+### 1. Install the static binary (`linux/amd64` / `linux/arm64`, SHA-256 verified)
+
+Always inspect the [install script](https://canireboot.com/install.sh) or download a release binary directly from [GitHub Releases](https://github.com/canireboot/rebootcheck/releases):
+
 ```bash
-# Always inspect install scripts before running, or build from source below
 curl -fsSL https://canireboot.com/install.sh | sh
+```
+
+### 2. Run a read-only pre-reboot check
+
+`rebootcheck` runs without root for basic checks, while `sudo` unlocks read-only inspection of root-restricted files and system utilities (`sshd -t`, `ss -tlnp`, `/etc/crypttab`, `pvecm`, `ceph`, `zpool`):
+
+```bash
 sudo rebootcheck
 ```
 
-### Build from source (zero third-party Go dependencies)
+### Build from source (Go 1.24+, zero third-party Go dependencies)
+
 ```bash
 git clone https://github.com/canireboot/rebootcheck.git
 cd rebootcheck
 make build
+```
+
+```bash
 sudo ./bin/rebootcheck
+```
+
+Or install directly with Go 1.24+:
+
+```bash
+go install github.com/canireboot/rebootcheck/cmd/rebootcheck@latest
+sudo "$(go env GOPATH)/bin/rebootcheck"
 ```
 
 ---
@@ -42,11 +66,13 @@ sudo ./bin/rebootcheck
 ## Usage
 
 ### 1. Run a Pre-Reboot Risk Assessment
+
 ```bash
 sudo rebootcheck
 ```
 
 Filter to actionable issues only, or export JSON/Markdown for Ansible, CI, or change tickets:
+
 ```bash
 sudo rebootcheck --only-issues
 sudo rebootcheck --format json | jq '.summary'
@@ -54,34 +80,42 @@ sudo rebootcheck --format markdown > change-ticket.md
 sudo rebootcheck --category drift,ordering,virtualization
 ```
 
-### 2. End-to-End Maintenance Safety (`snapshot` → `reboot` → `verify`)
+### 2. End-to-End Maintenance Safety (`check` → `snapshot` → `reboot` → `verify`)
+
 ```bash
-# Step 1: Check risk before rebooting
-sudo rebootcheck --strict
+# Step 1: Review pre-reboot findings and any skipped checks
+sudo rebootcheck
 
-# Step 2: Capture healthy baseline (mounts, services, listening ports, Proxmox VMs/LXCs, Docker, IPs)
-sudo rebootcheck snapshot -o /var/tmp/pre-reboot.json
+# Step 2: Save a local JSON baseline (mounts, services, ports, addresses, VMs/LXCs, containers)
+sudo rebootcheck snapshot -o /var/tmp/pre.json
 
-# Step 3: Reboot host
+# Step 3: Reboot when you decide it is safe (rebootcheck never reboots hosts)
 sudo reboot
 
-# Step 4: Verify everything recovered identically after boot
-sudo rebootcheck verify /var/tmp/pre-reboot.json
+# Step 4: After startup has settled, compare live state against the baseline
+sudo rebootcheck verify /var/tmp/pre.json
 ```
 
+Follow `verify` with your application's own health checks: a listening port alone cannot prove whether a database query, replication stream, or HTTP transaction succeeds.
+
 ### Exit Codes (Ansible / CI / Bash Ready)
+
+<!-- sync:exit-codes:start -->
 | Code | Verdict | Meaning |
 | :--- | :--- | :--- |
-| `0` | `SAFE` | No blocking issues or warnings detected |
-| `1` | `CAUTION` | Warnings, conditional risks, or incomplete evidence detected (hold for review) |
-| `2` | `DO_NOT_REBOOT` | Critical boot blocker, quorum/MON loss, unsafe OSD stop, or failed post-reboot verify |
-| `3` | `ERROR` | Invalid flags or runtime invocation failure |
+| `0` | `SAFE` | No warnings, blockers, or skipped required checks detected (or post-reboot `verify` passed). Incomplete evidence never returns `SAFE`. |
+| `1` | `CAUTION` | Warnings, conditional risks (such as `CORO-004B`), or skipped required checks (`skipped_checks` / `summary.skipped`) detected. Hold for review before rebooting. |
+| `2` | `DO_NOT_REBOOT` | Critical boot blocker, quorum/MON loss, unsafe OSD stop, failed post-reboot `verify`, or any `CAUTION` when `--strict` is enabled. |
+| `3` | `ERROR` | Invocation failure: invalid CLI flags, unknown `--category` or `--format`, unexpected arguments, unreadable snapshot file, or output encoding error. Never treat exit 3 as safe. |
+<!-- sync:exit-codes:end -->
 
 ### 3. Read-Only Ansible Fleet Classification Example (No Reboot Task)
 
-This read-only play only classifies hosts so operators know which nodes to hold back—it never mutates state or reboots any server. Continuation is prevented on a proven blocker (`rc == 2`), an incomplete required check (`skipped_checks` non-empty or caution `rc == 1`), or a failed invocation (`rc == 3` or unparseable JSON):
+This read-only play only classifies hosts so operators know which nodes to hold back—it never mutates Ceph flags or reboots any server. Continuation is prevented on a proven blocker (`rc == 2`), an incomplete required check (`skipped_checks` non-empty or caution `rc == 1`), or a failed invocation (`rc == 3` or unparseable JSON):
 
+<!-- sync:ansible-play:start -->
 ```yaml
+# Read-only fleet classification (never reboots or mutates Ceph flags)
 - name: Classify fleet reboot readiness (read-only)
   hosts: linux_and_proxmox_fleet
   gather_facts: false
@@ -113,21 +147,33 @@ This read-only play only classifies hosts so operators know which nodes to hold 
             READY_FOR_PLANNED_WINDOW
           {%- endif %}
 
-    - name: Report classification and hold back non-ready hosts
+    - name: Hold back non-ready hosts before any manual or gated maintenance
       ansible.builtin.assert:
         that:
           - reboot_classification == 'READY_FOR_PLANNED_WINDOW'
-        success_msg: "{{ inventory_hostname }} classified READY_FOR_PLANNED_WINDOW (0 blockers, 0 skipped required checks)."
         fail_msg: >-
           HOLD {{ inventory_hostname }} [{{ reboot_classification }}]:
           rc={{ rc_raw.rc }},
           verdict={{ (rc_report.summary.verdict | default('UNAVAILABLE')) }},
           skipped={{ (rc_report.skipped_checks | default([]) | map(attribute='check_id') | list) }}
 ```
+<!-- sync:ansible-play:end -->
 
 ---
 
-## What It Checks (Linux Core + Corosync + Proxmox VE + Ceph)
+## Supported Platforms
+
+<!-- sync:distros:start -->
+Debian, Ubuntu, Proxmox VE, RHEL, Rocky Linux, AlmaLinux, Fedora, openSUSE/SLES, and Arch Linux (`linux/amd64` and `linux/arm64`).
+<!-- sync:distros:end -->
+
+On pure Linux hosts, Proxmox checks stay silent. On Proxmox VE nodes, cluster and hypervisor checks are pinned above the underlying Linux chassis findings.
+
+---
+
+## What It Checks (11 Modules · 112 Rules)
+
+Browse the complete, searchable catalog with stable rule anchors and source links at [canireboot.com/checks](https://canireboot.com/checks).
 
 | Category | Module ID | Real-World Failure Modes Caught |
 | :--- | :--- | :--- |
@@ -143,24 +189,34 @@ This read-only play only classifies hosts so operators know which nodes to hold 
 
 ---
 
+## Practical Guides & Checklists
+
+- [Proxmox VE Reboot Checklist for Quorum & Ceph](https://canireboot.com/proxmox)
+- [Is it safe to reboot a Ceph host with `noout` set?](https://canireboot.com/guides/ceph-noout-ok-to-stop)
+- [Can I reboot one node in a two-node Proxmox cluster with a QDevice?](https://canireboot.com/guides/proxmox-two-node-qdevice-reboot)
+- [Why is Docker running with the wrong data after a reboot?](https://canireboot.com/guides/docker-nfs-missing-after-reboot)
+- [Linux server pre-reboot checklist & post-boot verification](https://canireboot.com/guides/linux-pre-reboot-checklist)
+
+---
+
 ## Roadmap: Infrastructure Change Risk Assessment Platform
 
-RebootCheck is the open-source foundation of a broader **Infrastructure Change Risk Assessment** suite:
+`rebootcheck` is the open-source foundation of CanIReboot:
 
-1. **Pre-Reboot Risk Assessment** *(Available now — Open Source, MIT)*
-2. **Pre-Upgrade Risk Assessment** — Predict package, kernel, DKMS, and Proxmox VE major/minor upgrade breakages
-3. **Pre-Node-Drain & Decommissioning** — Evaluate HA quorum, VM placement, and stateful dependency blast radius before taking a node offline
-4. **Pre-Disk Replacement Impact** — Trace physical disk → RAID/ZFS vdev → LVM → mountpoints → running services
-5. **Pre-Network Change Impact** — Simulate bridge, VLAN, bond, and firewall changes before `ifreload` or `netplan apply`
-6. **Post-Maintenance Automated Verification** — Fleet-wide baseline diffing, synthetic business probes, and audit logs
+1. **Pre-Reboot Risk Assessment & Post-Reboot Verification** *(Available now — Open Source, MIT)*
+2. **Pre-Upgrade Risk Assessment** *(Planned — not yet released)* — Analyze package, kernel, DKMS/ZFS, and Proxmox VE upgrade risks before package transactions
+3. **Pre-Node-Drain & Decommissioning** *(Planned — not yet released)* — Evaluate HA quorum, VM placement, and stateful dependency blast radius before taking a node offline
+4. **Pre-Disk Replacement Impact** *(Planned — not yet released)* — Trace physical disk → RAID/ZFS vdev → LVM → mountpoints → running services
+5. **Pre-Network Change Impact** *(Planned — not yet released)* — Diff bridge, VLAN, bond, and firewall edits before applying
+6. **Multi-Cluster Fleet View & Automated Verification** *(Planned — not yet released)* — Shared view of reboot risks and post-reboot verification across clusters
 
 ---
 
 ## Security & Trust Model
 
-- **100% read-only**: RebootCheck never edits `/etc/fstab`, never restarts services, never modifies storage, and never runs `reboot`.
-- **Zero third-party dependencies**: Built purely on the Go standard library (`go.mod` has zero external modules) so any sysadmin can audit the entire codebase in minutes.
-- **No telemetry**: Never phones home, never collects host metadata.
+- **Read-only checks vs explicit writes**: `rebootcheck check` only reads host state and invokes installed read-only system utilities (such as `sshd -t`, `findmnt`, `pvecm`, `ceph`, or `zpool`) when available. It never edits configs, restarts services, sets Ceph flags, or runs `reboot`. The optional shell installer writes `/usr/local/bin/rebootcheck`, and `rebootcheck snapshot -o <path>` writes the local JSON file you specify.
+- **Zero third-party Go dependencies**: Built purely on the Go 1.24 standard library (`go.mod` has zero `require` directives) so any administrator can inspect the codebase before running it.
+- **No CLI telemetry**: Never phones home and never collects host metadata.
 
 ## License
 
