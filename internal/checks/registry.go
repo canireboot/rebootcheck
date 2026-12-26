@@ -182,7 +182,7 @@ func CheckConfigDrift(env sys.Env, host model.HostInfo) ([]model.Finding, []mode
 		})
 	}
 
-	if len(findings) == 0 {
+	if len(findings) == 0 && len(skipped) == 0 {
 		findings = append(findings, model.Finding{
 			ID:       "DRIFT-000",
 			Category: model.CategoryDrift,
@@ -200,8 +200,8 @@ func CheckBootOrdering(env sys.Env, host model.HostInfo) ([]model.Finding, []mod
 }
 
 func CheckNetworkAndSSH(env sys.Env, host model.HostInfo) ([]model.Finding, []model.SkippedItem) {
-	sshFindings := services.CheckSSHDSyntaxAndBoot(env, host)
-	return common.CheckNetworkGeneric(env, host, sshFindings...)
+	sshFindings, sshSkipped := services.CheckSSHDSyntaxAndBoot(env, host)
+	return common.CheckNetworkGeneric(env, host, sshFindings, sshSkipped)
 }
 
 // CheckVirtAndProxmox orchestrates the three independent cluster peer modules
@@ -365,11 +365,11 @@ func RunAll(env sys.Env, opts Options) model.Report {
 		return findings[i].ID < findings[j].ID
 	})
 
-	summary := ComputeSummary(findings)
+	summary := ComputeSummaryWithSkips(findings, skipped)
 
 	toolVersion := opts.ToolVersion
 	if toolVersion == "" {
-		toolVersion = "0.1.0"
+		toolVersion = "0.1.1"
 	}
 
 	return model.Report{
@@ -386,6 +386,14 @@ func RunAll(env sys.Env, opts Options) model.Report {
 
 // ComputeSummary aggregates counts, bounded risk score (0-100), and operational verdict.
 func ComputeSummary(findings []model.Finding) model.Summary {
+	return ComputeSummaryWithSkips(findings, nil)
+}
+
+// ComputeSummaryWithSkips aggregates findings and skipped checks into a Summary.
+// Whenever required checks could not complete (len(skipped) > 0), unconditional SAFE
+// is prohibited and escalated to CAUTION so automation never treats incomplete evidence
+// as a green light to reboot.
+func ComputeSummaryWithSkips(findings []model.Finding, skipped []model.SkippedItem) model.Summary {
 	var s model.Summary
 	score := 0
 	for _, f := range findings {
@@ -408,11 +416,12 @@ func ComputeSummary(findings []model.Finding) model.Summary {
 		score = 100
 	}
 	s.RiskScore = score
+	s.SkippedCount = len(skipped)
 
 	switch {
 	case s.CriticalCount > 0 || score >= 60:
 		s.Verdict = model.VerdictDoNotReboot
-	case s.HighCount > 0 || s.WarnCount > 0 || score >= 15:
+	case s.HighCount > 0 || s.WarnCount > 0 || score >= 15 || s.SkippedCount > 0:
 		s.Verdict = model.VerdictCaution
 	default:
 		s.Verdict = model.VerdictSafe

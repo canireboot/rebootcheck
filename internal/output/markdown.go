@@ -19,8 +19,17 @@ func RenderMarkdown(w io.Writer, rep model.Report, onlyIssues bool) {
 		}
 		fmt.Fprintf(w, "- **Platform:** `%s`\n", pve)
 	}
-	fmt.Fprintf(w, "- **Findings:** %d Critical, %d High, %d Warn, %d Info, %d Pass\n\n",
-		rep.Summary.CriticalCount, rep.Summary.HighCount, rep.Summary.WarnCount, rep.Summary.InfoCount, rep.Summary.PassCount)
+	skippedCount := len(rep.SkippedChecks)
+	if rep.Summary.SkippedCount > skippedCount {
+		skippedCount = rep.Summary.SkippedCount
+	}
+	if skippedCount > 0 {
+		fmt.Fprintf(w, "- **Findings:** %d Critical, %d High, %d Warn, %d Info, %d Pass, %d Skipped\n\n",
+			rep.Summary.CriticalCount, rep.Summary.HighCount, rep.Summary.WarnCount, rep.Summary.InfoCount, rep.Summary.PassCount, skippedCount)
+	} else {
+		fmt.Fprintf(w, "- **Findings:** %d Critical, %d High, %d Warn, %d Info, %d Pass\n\n",
+			rep.Summary.CriticalCount, rep.Summary.HighCount, rep.Summary.WarnCount, rep.Summary.InfoCount, rep.Summary.PassCount)
+	}
 
 	var visible []model.Finding
 	for _, f := range rep.Findings {
@@ -65,8 +74,18 @@ func RenderMarkdown(w io.Writer, rep model.Report, onlyIssues bool) {
 			fmt.Fprintln(w)
 			writeTable(linuxLayer)
 		}
-		return
+	} else if len(visible) > 0 {
+		writeTable(visible)
 	}
 
-	writeTable(visible)
+	if len(rep.SkippedChecks) > 0 {
+		fmt.Fprintln(w, "## Incomplete / Skipped Checks")
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "| Check ID | Reason |")
+		fmt.Fprintln(w, "| :--- | :--- |")
+		for _, s := range rep.SkippedChecks {
+			fmt.Fprintf(w, "| `%s` | %s |\n", s.CheckID, s.Reason)
+		}
+		fmt.Fprintln(w)
+	}
 }

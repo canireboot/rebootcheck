@@ -13,9 +13,10 @@ import (
 )
 
 // CheckSSHDSyntaxAndBoot validates `sshd -t` syntax (NET-001/002) and ensures active ssh/sshd
-// is enabled for boot (NET-003).
-func CheckSSHDSyntaxAndBoot(env sys.Env, host model.HostInfo) []model.Finding {
+// is enabled for boot (NET-003). Records skipped items when required SSH checks cannot complete.
+func CheckSSHDSyntaxAndBoot(env sys.Env, host model.HostInfo) ([]model.Finding, []model.SkippedItem) {
 	var findings []model.Finding
+	var skipped []model.SkippedItem
 
 	if _, err := env.LookPath("sshd"); err == nil {
 		if host.IsRoot {
@@ -43,6 +44,10 @@ func CheckSSHDSyntaxAndBoot(env sys.Env, host model.HostInfo) []model.Finding {
 				Title:    "Skipped `sshd -t` validation (requires root privileges)",
 				Detail:   "Run rebootcheck with sudo to validate SSH host keys and sshd_config syntax.",
 			})
+			skipped = append(skipped, model.SkippedItem{
+				CheckID: "network.sshd",
+				Reason:  "non-root execution: skipped `sshd -t` syntax validation",
+			})
 		}
 	}
 
@@ -65,10 +70,18 @@ func CheckSSHDSyntaxAndBoot(env sys.Env, host model.HostInfo) []model.Finding {
 				}
 				break
 			}
+			lowerErr := strings.ToLower(act.Stderr)
+			if strings.Contains(lowerErr, "failed to connect to bus") || strings.Contains(lowerErr, "system has not been booted with systemd") {
+				skipped = append(skipped, model.SkippedItem{
+					CheckID: "network.sshd_unit",
+					Reason:  "systemd D-Bus unavailable: could not verify SSH unit enablement",
+				})
+				break
+			}
 		}
 	}
 
-	return findings
+	return findings, skipped
 }
 
 // CheckSSHDDrift compares live sshd listening ports vs on-disk `sshd -T` (DRIFT-001)

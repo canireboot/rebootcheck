@@ -12,6 +12,7 @@ import (
 // CheckStorageHealth checks mdadm RAID arrays, ZFS pools, and LUKS crypttab boot blockers.
 func CheckStorageHealth(env sys.Env, host model.HostInfo) ([]model.Finding, []model.SkippedItem) {
 	var findings []model.Finding
+	var skipped []model.SkippedItem
 	checkedAny := false
 
 	// 1. Software RAID (/proc/mdstat)
@@ -65,7 +66,19 @@ func CheckStorageHealth(env sys.Env, host model.HostInfo) ([]model.Finding, []mo
 	if _, err := env.LookPath("zpool"); err == nil {
 		checkedAny = true
 		res := env.RunCmd(4*time.Second, "zpool", "status")
-		if res.ExitCode == 0 && !strings.Contains(res.Stdout, "no pools available") {
+		combined := strings.ToLower(res.Stdout + " " + res.Stderr)
+		if res.ExitCode != 0 && !strings.Contains(combined, "no pools available") {
+			reason := fmt.Sprintf("`zpool status` failed (exit %d)", res.ExitCode)
+			if msg := strings.TrimSpace(res.Stderr); msg != "" {
+				reason += ": " + msg
+			} else if res.Err != nil {
+				reason += ": " + res.Err.Error()
+			}
+			skipped = append(skipped, model.SkippedItem{
+				CheckID: "storage.zfs",
+				Reason:  reason,
+			})
+		} else if res.ExitCode == 0 && !strings.Contains(combined, "no pools available") {
 			var badPools []string
 			var activeOps []string
 			var curPool string
@@ -162,9 +175,15 @@ func CheckStorageHealth(env sys.Env, host model.HostInfo) ([]model.Finding, []mo
 				Remediation: "Confirm IPMI/iDRAC/KVM console or dropbear-initramfs SSH unlock is reachable before rebooting.",
 			})
 		}
+	} else if env.FileExists("/etc/crypttab") {
+		checkedAny = true
+		skipped = append(skipped, model.SkippedItem{
+			CheckID: "storage.crypttab",
+			Reason:  "/etc/crypttab exists but could not be read: " + err.Error(),
+		})
 	}
 
-	if len(findings) == 0 && checkedAny {
+	if len(findings) == 0 && len(skipped) == 0 && checkedAny {
 		findings = append(findings, model.Finding{
 			ID:       "STOR-000",
 			Category: model.CategoryStorage,
@@ -172,7 +191,7 @@ func CheckStorageHealth(env sys.Env, host model.HostInfo) ([]model.Finding, []mo
 			Title:    "RAID, ZFS, and encryption boot checks passed",
 			Detail:   "No degraded arrays, active rebuilds, or blocking LUKS prompts detected.",
 		})
-	} else if !checkedAny {
+	} else if len(findings) == 0 && len(skipped) == 0 && !checkedAny {
 		findings = append(findings, model.Finding{
 			ID:       "STOR-000",
 			Category: model.CategoryStorage,
@@ -182,5 +201,5 @@ func CheckStorageHealth(env sys.Env, host model.HostInfo) ([]model.Finding, []mo
 		})
 	}
 
-	return findings, nil
+	return findings, skipped
 }

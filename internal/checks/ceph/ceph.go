@@ -141,14 +141,19 @@ func ParseClusterStatus(healthOut, statusOut string) ClusterStatus {
 			strings.Contains(low, "peering") || strings.Contains(low, "stale") ||
 			strings.Contains(low, "down") || strings.Contains(low, "degraded") ||
 			strings.Contains(low, "recovering") || strings.Contains(low, "backfilling") {
-			if strings.HasPrefix(low, "pgs:") || strings.HasPrefix(low, "health:") ||
+			if strings.HasPrefix(low, "health:") || strings.HasPrefix(low, "health_") ||
 				strings.HasPrefix(low, "mon:") || strings.HasPrefix(low, "osd:") ||
 				strings.HasPrefix(low, "mds:") || strings.HasPrefix(low, "mgr:") ||
 				strings.HasPrefix(low, "rgw:") || strings.HasPrefix(low, "io:") ||
-				strings.HasPrefix(low, "data:") {
+				strings.HasPrefix(low, "data:") || strings.HasPrefix(low, "pools:") ||
+				strings.HasPrefix(low, "objects:") {
 				continue
 			}
-			if m := rePGState.FindStringSubmatch(low); len(m) == 3 {
+			pgLine := strings.TrimSpace(strings.TrimPrefix(low, "pgs:"))
+			for _, m := range rePGState.FindAllStringSubmatch(pgLine, -1) {
+				if len(m) != 3 {
+					continue
+				}
 				state := m[2]
 				switch {
 				case strings.Contains(state, "incomplete") || strings.Contains(state, "inactive") ||

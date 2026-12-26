@@ -72,14 +72,21 @@ func RenderText(w io.Writer, rep model.Report, opts TextOptions) {
 		c(ansiBold, fmt.Sprintf("%d", rep.Summary.RiskScore)),
 		renderRiskBar(rep.Summary.RiskScore, opts.Color),
 	)
-	fmt.Fprintf(w, "Summary: %s critical · %s high · %s warn · %s info · %s pass  (%dms)\n\n",
+	summaryLine := fmt.Sprintf("Summary: %s critical · %s high · %s warn · %s info · %s pass",
 		c(ansiRed+ansiBold, fmt.Sprintf("%d", rep.Summary.CriticalCount)),
 		c(ansiRed, fmt.Sprintf("%d", rep.Summary.HighCount)),
 		c(ansiYellow, fmt.Sprintf("%d", rep.Summary.WarnCount)),
 		c(ansiCyan, fmt.Sprintf("%d", rep.Summary.InfoCount)),
 		c(ansiGreen, fmt.Sprintf("%d", rep.Summary.PassCount)),
-		rep.DurationMs,
 	)
+	skippedCount := len(rep.SkippedChecks)
+	if rep.Summary.SkippedCount > skippedCount {
+		skippedCount = rep.Summary.SkippedCount
+	}
+	if skippedCount > 0 {
+		summaryLine += fmt.Sprintf(" · %s skipped", c(ansiYellow+ansiBold, fmt.Sprintf("%d", skippedCount)))
+	}
+	fmt.Fprintf(w, "%s  (%dms)\n\n", summaryLine, rep.DurationMs)
 
 	// Findings (stratified on Proxmox VE hosts: cluster/hypervisor rules pinned first, Linux chassis underneath)
 	printFinding := func(f model.Finding) {
@@ -106,7 +113,11 @@ func RenderText(w io.Writer, rep model.Report, opts TextOptions) {
 	}
 
 	if len(visible) == 0 {
-		fmt.Fprintf(w, "%s\n\n", c(ansiGreen, "No blocking issues or warnings detected."))
+		if len(rep.SkippedChecks) > 0 {
+			fmt.Fprintf(w, "%s\n\n", c(ansiYellow, fmt.Sprintf("No issues reported, but %d required check(s) could not complete — review skipped checks below before rebooting.", len(rep.SkippedChecks))))
+		} else {
+			fmt.Fprintf(w, "%s\n\n", c(ansiGreen, "No blocking issues or warnings detected."))
+		}
 	} else if rep.Host.IsProxmox {
 		var pveLayer, linuxLayer []model.Finding
 		for _, f := range visible {
@@ -132,6 +143,14 @@ func RenderText(w io.Writer, rep model.Report, opts TextOptions) {
 		for _, f := range visible {
 			printFinding(f)
 		}
+	}
+
+	if len(rep.SkippedChecks) > 0 {
+		fmt.Fprintf(w, "%s\n%s\n", c(ansiYellow+ansiBold, "▸ INCOMPLETE / SKIPPED CHECKS"), c(ansiDim, strings.Repeat("─", 48)))
+		for _, s := range rep.SkippedChecks {
+			fmt.Fprintf(w, "  %s [%s] %s\n", c(ansiYellow, "-"), c(ansiDim, s.CheckID), s.Reason)
+		}
+		fmt.Fprintln(w)
 	}
 
 	if !rep.Host.IsRoot {

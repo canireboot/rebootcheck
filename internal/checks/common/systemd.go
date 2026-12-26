@@ -79,21 +79,23 @@ func CheckSystemdAndLocks(env sys.Env, host model.HostInfo, extraServiceFindings
 	// 2. Check systemd units if systemctl is present
 	if _, err := env.LookPath("systemctl"); err != nil {
 		skipped = append(skipped, model.SkippedItem{CheckID: "services.systemd", Reason: "systemctl not available"})
-		if len(findings) == 0 {
-			findings = append(findings, model.Finding{
-				ID:       "SVC-000",
-				Category: model.CategoryServices,
-				Severity: model.SeverityPass,
-				Title:    "No active package upgrades detected",
-				Detail:   "Package manager processes are idle.",
-			})
-		}
 		return findings, skipped
 	}
 
 	// SVC-003: Failed systemd units
 	failedRes := env.RunCmd(3*time.Second, "systemctl", "--failed", "--no-legend", "--plain", "--no-pager")
-	if failedRes.ExitCode == 0 {
+	if failedRes.ExitCode != 0 {
+		reason := fmt.Sprintf("`systemctl --failed` returned exit %d", failedRes.ExitCode)
+		if msg := strings.TrimSpace(failedRes.Stderr); msg != "" {
+			reason += ": " + msg
+		} else if failedRes.Err != nil {
+			reason += ": " + failedRes.Err.Error()
+		}
+		skipped = append(skipped, model.SkippedItem{
+			CheckID: "services.systemd.failed",
+			Reason:  reason,
+		})
+	} else {
 		var failedUnits []string
 		for _, line := range strings.Split(failedRes.Stdout, "\n") {
 			fields := strings.Fields(line)
@@ -121,7 +123,19 @@ func CheckSystemdAndLocks(env sys.Env, host model.HostInfo, extraServiceFindings
 	// SVC-004 (running but disabled) & SVC-006 (competing web servers enabled)
 	activeRes := env.RunCmd(4*time.Second, "systemctl", "list-units", "--type=service", "--state=running", "--no-legend", "--plain", "--no-pager")
 	unitFilesRes := env.RunCmd(4*time.Second, "systemctl", "list-unit-files", "--type=service", "--no-legend", "--plain", "--no-pager")
-	if activeRes.ExitCode == 0 && unitFilesRes.ExitCode == 0 {
+	if activeRes.ExitCode != 0 || unitFilesRes.ExitCode != 0 {
+		var parts []string
+		if activeRes.ExitCode != 0 {
+			parts = append(parts, fmt.Sprintf("list-units exit %d", activeRes.ExitCode))
+		}
+		if unitFilesRes.ExitCode != 0 {
+			parts = append(parts, fmt.Sprintf("list-unit-files exit %d", unitFilesRes.ExitCode))
+		}
+		skipped = append(skipped, model.SkippedItem{
+			CheckID: "services.systemd.units",
+			Reason:  "systemd unit persistence inspection incomplete (" + strings.Join(parts, ", ") + ")",
+		})
+	} else {
 		unitState := make(map[string]string)
 		for _, line := range strings.Split(unitFilesRes.Stdout, "\n") {
 			fields := strings.Fields(line)
@@ -194,7 +208,7 @@ func CheckSystemdAndLocks(env sys.Env, host model.HostInfo, extraServiceFindings
 		})
 	}
 
-	if len(findings) == 0 {
+	if len(findings) == 0 && len(skipped) == 0 {
 		findings = append(findings, model.Finding{
 			ID:       "SVC-000",
 			Category: model.CategoryServices,

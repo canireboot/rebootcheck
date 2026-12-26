@@ -14,7 +14,7 @@ import (
 	"github.com/canireboot/rebootcheck/internal/sys"
 )
 
-var version = "0.1.0"
+var version = "0.1.1"
 
 func main() {
 	os.Exit(run(os.Args[1:]))
@@ -43,6 +43,54 @@ func run(args []string) int {
 	return runCheck(args)
 }
 
+func validCategoryList() ([]model.Category, map[model.Category]bool) {
+	seen := make(map[model.Category]bool)
+	var ordered []model.Category
+	for _, c := range checks.AllChecks() {
+		if !seen[c.Category] {
+			seen[c.Category] = true
+			ordered = append(ordered, c.Category)
+		}
+	}
+	return ordered, seen
+}
+
+func formatValidCategories(cats []model.Category) string {
+	names := make([]string, len(cats))
+	for i, c := range cats {
+		names[i] = string(c)
+	}
+	return strings.Join(names, ", ")
+}
+
+func parseCategories(raw string) (map[model.Category]bool, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	ordered, valid := validCategoryList()
+	catMap := make(map[model.Category]bool)
+	var invalid []string
+	for _, part := range strings.Split(raw, ",") {
+		p := strings.TrimSpace(strings.ToLower(part))
+		if p == "" {
+			return nil, fmt.Errorf("invalid --category %q: empty category entry (valid categories: %s)", raw, formatValidCategories(ordered))
+		}
+		cat := model.Category(p)
+		if !valid[cat] {
+			invalid = append(invalid, p)
+			continue
+		}
+		catMap[cat] = true
+	}
+	if len(invalid) > 0 {
+		return nil, fmt.Errorf("invalid --category %q (valid categories: %s)", strings.Join(invalid, ", "), formatValidCategories(ordered))
+	}
+	if len(catMap) == 0 {
+		return nil, fmt.Errorf("invalid --category %q (valid categories: %s)", raw, formatValidCategories(ordered))
+	}
+	return catMap, nil
+}
+
 func runCheck(args []string) int {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
 	format := fs.String("format", "text", "Output format: text, json, markdown")
@@ -58,15 +106,23 @@ func runCheck(args []string) int {
 		}
 		return 3
 	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "unexpected argument %q (run 'rebootcheck --help' for usage)\n", fs.Arg(0))
+		return 3
+	}
 
-	catMap := make(map[model.Category]bool)
-	if strings.TrimSpace(*category) != "" {
-		for _, part := range strings.Split(*category, ",") {
-			p := strings.TrimSpace(strings.ToLower(part))
-			if p != "" {
-				catMap[model.Category(p)] = true
-			}
-		}
+	fmtMode := strings.ToLower(strings.TrimSpace(*format))
+	switch fmtMode {
+	case "text", "json", "markdown", "md":
+	default:
+		fmt.Fprintf(os.Stderr, "unsupported --format %q (use text, json, or markdown)\n", *format)
+		return 3
+	}
+
+	catMap, err := parseCategories(*category)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 3
 	}
 
 	env := sys.NewRealEnv()
@@ -74,10 +130,14 @@ func runCheck(args []string) int {
 		Categories:  catMap,
 		ToolVersion: version,
 	})
+	if len(catMap) > 0 && rep.Summary.TotalChecks == 0 && len(rep.SkippedChecks) == 0 {
+		fmt.Fprintf(os.Stderr, "no checks matched --category %q\n", *category)
+		return 3
+	}
 
 	useColor := !*noColor && isTerminal()
 
-	switch strings.ToLower(*format) {
+	switch fmtMode {
 	case "json":
 		if err := output.RenderJSON(os.Stdout, rep); err != nil {
 			fmt.Fprintf(os.Stderr, "error encoding json: %v\n", err)
@@ -90,9 +150,6 @@ func runCheck(args []string) int {
 			Color:      useColor,
 			OnlyIssues: *onlyIssues,
 		})
-	default:
-		fmt.Fprintf(os.Stderr, "unsupported --format %q (use text, json, or markdown)\n", *format)
-		return 3
 	}
 
 	switch rep.Summary.Verdict {
@@ -142,7 +199,16 @@ func runVerify(args []string) int {
 		}
 		return 3
 	}
-	if fs.NArg() < 1 {
+
+	fmtMode := strings.ToLower(strings.TrimSpace(*format))
+	switch fmtMode {
+	case "text", "json":
+	default:
+		fmt.Fprintf(os.Stderr, "unsupported --format %q for verify (use text or json)\n", *format)
+		return 3
+	}
+
+	if fs.NArg() != 1 {
 		fmt.Fprintln(os.Stderr, "usage: rebootcheck verify [flags] <pre-reboot.json>")
 		return 3
 	}
@@ -157,12 +223,13 @@ func runVerify(args []string) int {
 	current := snapshot.Capture(env)
 	res := snapshot.Compare(baseline, current)
 
-	if strings.ToLower(*format) == "json" {
+	switch fmtMode {
+	case "json":
 		if err := output.RenderJSON(os.Stdout, res); err != nil {
 			fmt.Fprintf(os.Stderr, "error encoding json: %v\n", err)
 			return 3
 		}
-	} else {
+	case "text":
 		output.RenderVerifyText(os.Stdout, res, !*noColor && isTerminal())
 	}
 

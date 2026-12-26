@@ -301,7 +301,7 @@ func CheckFstab(env sys.Env, _ model.HostInfo) ([]model.Finding, []model.Skipped
 		})
 	}
 
-	if len(findings) == 0 {
+	if len(findings) == 0 && len(skipped) == 0 {
 		findings = append(findings, model.Finding{
 			ID:       "FS-000",
 			Category: model.CategoryFstab,
@@ -508,7 +508,7 @@ func CheckActiveMounts(env sys.Env, host model.HostInfo) ([]model.Finding, []mod
 		}
 	}
 
-	if len(findings) == 0 {
+	if len(findings) == 0 && len(skipped) == 0 {
 		findings = append(findings, model.Finding{
 			ID:       "FS-008",
 			Category: model.CategoryFstab,

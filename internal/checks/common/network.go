@@ -12,9 +12,11 @@ import (
 
 // CheckNetworkGeneric runs distro-delegated network checks (NET-004/005/006) plus
 // generic Linux sysctl persistence (NET-007), iptables persistence (NET-008), and cloud-init (NET-009).
-func CheckNetworkGeneric(env sys.Env, host model.HostInfo, sshFindings ...model.Finding) ([]model.Finding, []model.SkippedItem) {
+func CheckNetworkGeneric(env sys.Env, host model.HostInfo, sshFindings []model.Finding, sshSkipped []model.SkippedItem) ([]model.Finding, []model.SkippedItem) {
 	var findings []model.Finding
+	var skipped []model.SkippedItem
 	findings = append(findings, sshFindings...)
+	skipped = append(skipped, sshSkipped...)
 
 	// Distro-specific network rules (interfaces.new, duplicate iface, netplan get, etc.)
 	seen := make(map[string]bool)
@@ -33,7 +35,7 @@ func CheckNetworkGeneric(env sys.Env, host model.HostInfo, sshFindings ...model.
 	findings = append(findings, checkFirewallPersistence(env, host)...)
 	findings = append(findings, checkCloudInitOverwrite(env)...)
 
-	if len(findings) == 0 {
+	if len(findings) == 0 && len(skipped) == 0 {
 		findings = append(findings, model.Finding{
 			ID:       "NET-000",
 			Category: model.CategoryNetwork,
@@ -43,7 +45,7 @@ func CheckNetworkGeneric(env sys.Env, host model.HostInfo, sshFindings ...model.
 		})
 	}
 
-	return findings, nil
+	return findings, skipped
 }
 
 // CheckNetworkAndFirewallDrift compares distro static IPv4 declarations against live interfaces (DRIFT-002),

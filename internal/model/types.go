@@ -115,6 +115,7 @@ type Summary struct {
 	WarnCount     int     `json:"warn"`
 	InfoCount     int     `json:"info"`
 	PassCount     int     `json:"pass"`
+	SkippedCount  int     `json:"skipped,omitempty"`
 	TotalChecks   int     `json:"total_checks"`
 	RiskScore     int     `json:"risk_score"`
 	Verdict       Verdict `json:"verdict"`
