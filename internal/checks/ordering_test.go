@@ -176,3 +176,37 @@ func TestVeteranPersistenceAndBootArtifactChecks(t *testing.T) {
 		}
 	}
 }
+
+func TestORD001BIfupdownNetworkingServiceRegression(t *testing.T) {
+	// Reproduces stock Debian 12 bare-metal host using ifupdown (networking.service enabled,
+	// systemd-networkd-wait-online.service disabled) with a custom unit waiting on network-online.target.
+	env := sys.NewMockEnv()
+	env.Binaries["systemctl"] = "/usr/bin/systemctl"
+	env.Files["/usr/bin/python3"] = ""
+	env.Files["/etc/network/interfaces"] = "auto lo\niface lo inet loopback\nauto eno1\niface eno1 inet dhcp\n"
+	env.Files["/etc/systemd/system/cir-demo-http.service"] = `[Unit]
+Description=HTTP Probe
+After=network-online.target
+Wants=network-online.target
+[Service]
+ExecStart=/usr/bin/python3 -m http.server 18080
+[Install]
+WantedBy=multi-user.target
+`
+	env.Commands["systemctl is-enabled systemd-networkd-wait-online.service"] = sys.CmdResult{ExitCode: 1, Stdout: "disabled\n"}
+	env.Commands["systemctl is-enabled NetworkManager-wait-online.service"] = sys.CmdResult{ExitCode: 1, Stdout: ""}
+	env.Commands["systemctl is-enabled ifupdown-wait-online.service"] = sys.CmdResult{ExitCode: 1, Stdout: ""}
+	env.Commands["systemctl is-enabled networking.service"] = sys.CmdResult{ExitCode: 0, Stdout: "enabled\n"}
+
+	findings, _ := CheckBootOrdering(env, model.HostInfo{OSID: "debian", DistroFamily: "debian"})
+	if hasFindingID(findings, "ORD-001B") {
+		t.Fatalf("expected NO ORD-001B false positive on Debian ifupdown host with networking.service enabled, got %+v", findings)
+	}
+
+	// Negative case: if networking.service is disabled (no wait-online provider active), ORD-001B MUST still fire.
+	env.Commands["systemctl is-enabled networking.service"] = sys.CmdResult{ExitCode: 1, Stdout: "disabled\n"}
+	findingsDisabled, _ := CheckBootOrdering(env, model.HostInfo{OSID: "debian", DistroFamily: "debian"})
+	if !hasFindingID(findingsDisabled, "ORD-001B") {
+		t.Fatalf("expected ORD-001B when networking.service and all wait-online helpers are disabled, got %+v", findingsDisabled)
+	}
+}

@@ -244,13 +244,24 @@ func checkNetworkOnlineOrdering(env sys.Env, units []parsedUnit) []model.Finding
 					anyChecked = true
 				}
 			}
+			// On Debian / Proxmox VE hosts using ifupdown or ifupdown2, networking.service
+			// itself brings interfaces up synchronously before network-online.target
+			// (WantedBy=network-online.target), so systemd-networkd-wait-online.service
+			// being disabled is normal and not a boot ordering hazard.
+			if anyChecked && !anyEnabled && env.FileExists("/etc/network/interfaces") {
+				netRes := env.RunCmd(2*time.Second, "systemctl", "is-enabled", "networking.service")
+				netState := strings.TrimSpace(netRes.Stdout)
+				if netState == "enabled" || netState == "enabled-runtime" {
+					anyEnabled = true
+				}
+			}
 			if anyChecked && !anyEnabled {
 				findings = append(findings, model.Finding{
 					ID:          "ORD-001B",
 					Category:    model.CategoryOrdering,
 					Severity:    model.SeverityHigh,
 					Title:       "Services wait on network-online.target, but no wait-online service is enabled",
-					Detail:      "Without an enabled wait-online helper (systemd-networkd-wait-online, NetworkManager-wait-online, or ifupdown-wait-online), network-online.target is a silent no-op and dependent services race boot networking.",
+					Detail:      "Without an enabled wait-online helper (systemd-networkd-wait-online, NetworkManager-wait-online, ifupdown-wait-online, or Debian networking.service), network-online.target is a silent no-op and dependent services race boot networking.",
 					Evidence:    "Units waiting on network-online.target: " + strings.Join(usesNetOnline, ", "),
 					Remediation: "Enable the wait-online service matching your network manager (e.g., `sudo systemctl enable systemd-networkd-wait-online.service`).",
 				})
