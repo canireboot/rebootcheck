@@ -210,3 +210,27 @@ func TestRunAllVerdictDoNotReboot(t *testing.T) {
 		t.Fatalf("expected at least 1 critical finding, got %d", rep.Summary.CriticalCount)
 	}
 }
+
+func TestSVC001IgnoresIdleUnattendedUpgradeShutdownDaemon(t *testing.T) {
+	// Idle Debian/Ubuntu unattended-upgrades.service daemon must NOT trigger SVC-001.
+	env := sys.NewMockEnv()
+	env.Dirs["/proc"] = []string{"1", "712"}
+	env.Files["/proc/1/comm"] = "systemd\n"
+	env.Files["/proc/712/comm"] = "unattended-upgr\n"
+	env.Files["/proc/712/cmdline"] = "/usr/bin/python3\x00/usr/share/unattended-upgrades/unattended-upgrade-shutdown\x00--wait-for-signal\x00"
+
+	findings, _ := CheckSystemdAndLocks(env, model.HostInfo{OSID: "debian", DistroFamily: "debian"})
+	if hasFindingID(findings, "SVC-001") {
+		t.Fatalf("expected NO SVC-001 for idle unattended-upgrade-shutdown daemon, got %+v", findings)
+	}
+
+	// Real active unattended-upgrade run MUST still trigger SVC-001.
+	env.Dirs["/proc"] = []string{"1", "712", "845"}
+	env.Files["/proc/845/comm"] = "unattended-upgr\n"
+	env.Files["/proc/845/cmdline"] = "/usr/bin/python3\x00/usr/bin/unattended-upgrade\x00"
+
+	activeFindings, _ := CheckSystemdAndLocks(env, model.HostInfo{OSID: "debian", DistroFamily: "debian"})
+	if !hasFindingID(activeFindings, "SVC-001") {
+		t.Fatalf("expected SVC-001 for active unattended-upgrade process, got %+v", activeFindings)
+	}
+}

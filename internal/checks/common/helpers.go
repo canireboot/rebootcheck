@@ -311,6 +311,18 @@ func FindProcessesByComm(env sys.Env, targets []string) []string {
 		}
 		comm := strings.TrimSpace(string(commBytes))
 		if targetSet[comm] {
+			// On Debian/Ubuntu, unattended-upgrades.service keeps a permanent idle daemon
+			// running: `/usr/share/unattended-upgrades/unattended-upgrade-shutdown --wait-for-signal`.
+			// Its 15-byte /proc/<pid>/comm truncates to "unattended-upgr", matching active
+			// `/usr/bin/unattended-upgrade`. Skip the idle shutdown-coordinator daemon.
+			if comm == "unattended-upgr" {
+				if cmdBytes, err := env.ReadFile(filepath.Join("/proc", entry, "cmdline")); err == nil {
+					cmdline := strings.ReplaceAll(string(cmdBytes), "\x00", " ")
+					if strings.Contains(cmdline, "unattended-upgrade-shutdown") || strings.Contains(cmdline, "--wait-for-signal") {
+						continue
+					}
+				}
+			}
 			found[comm]++
 		}
 	}
