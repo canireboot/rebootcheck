@@ -347,7 +347,13 @@ func checkUnitCyclesAndVerify(env sys.Env, units []parsedUnit) []model.Finding {
 
 	// Check missing ExecStart binaries in custom units
 	var missingBins []string
+	activeEnabledMissing := false
+	hasSystemctl := false
+	if _, err := env.LookPath("systemctl"); err == nil {
+		hasSystemctl = true
+	}
 	for _, u := range units {
+		unitMissing := false
 		for _, cmd := range u.ExecStart {
 			fields := strings.Fields(cmd)
 			if len(fields) == 0 {
@@ -356,14 +362,28 @@ func checkUnitCyclesAndVerify(env sys.Env, units []parsedUnit) []model.Finding {
 			bin := strings.TrimLeft(fields[0], "-@:+!")
 			if strings.HasPrefix(bin, "/") && !env.FileExists(bin) {
 				missingBins = append(missingBins, fmt.Sprintf("%s -> %s", u.Name, bin))
+				unitMissing = true
+			}
+		}
+		if unitMissing && hasSystemctl && !activeEnabledMissing {
+			actRes := env.RunCmd(2*time.Second, "systemctl", "is-active", u.Name)
+			enRes := env.RunCmd(2*time.Second, "systemctl", "is-enabled", u.Name)
+			actState := strings.TrimSpace(actRes.Stdout)
+			enState := strings.TrimSpace(enRes.Stdout)
+			if actRes.ExitCode == 0 && actState == "active" && enRes.ExitCode == 0 && strings.HasPrefix(enState, "enabled") {
+				activeEnabledMissing = true
 			}
 		}
 	}
 	if len(missingBins) > 0 {
+		sev := model.SeverityHigh
+		if activeEnabledMissing {
+			sev = model.SeverityCritical
+		}
 		findings = append(findings, model.Finding{
 			ID:          "ORD-002B",
 			Category:    model.CategoryOrdering,
-			Severity:    model.SeverityHigh,
+			Severity:    sev,
 			Title:       "Custom systemd unit references a missing ExecStart binary",
 			Detail:      "The service may still be running in memory from before a path move or upgrade, but will fail immediately with status=203/EXEC after reboot.",
 			Evidence:    strings.Join(missingBins, "; "),

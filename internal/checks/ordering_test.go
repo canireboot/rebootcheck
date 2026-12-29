@@ -210,3 +210,51 @@ WantedBy=multi-user.target
 		t.Fatalf("expected ORD-001B when networking.service and all wait-online helpers are disabled, got %+v", findingsDisabled)
 	}
 }
+
+func TestORD002BActiveEnabledSeverityRegression(t *testing.T) {
+	// Active + enabled custom unit with missing ExecStart binary is guaranteed to fail
+	// with 203/EXEC on reboot, so ORD-002B must escalate to CRITICAL (DO_NOT_REBOOT).
+	env := sys.NewMockEnv()
+	env.Binaries["systemctl"] = "/usr/bin/systemctl"
+	env.Files["/etc/systemd/system/cir-demo-http.service"] = `[Unit]
+Description=Active HTTP workload
+After=network.target
+[Service]
+ExecStart=/usr/local/bin/nonexistent-cir-workload-bin
+[Install]
+WantedBy=multi-user.target
+`
+	env.Commands["systemctl is-active cir-demo-http.service"] = sys.CmdResult{ExitCode: 0, Stdout: "active\n"}
+	env.Commands["systemctl is-enabled cir-demo-http.service"] = sys.CmdResult{ExitCode: 0, Stdout: "enabled\n"}
+
+	findings, _ := CheckBootOrdering(env, model.HostInfo{})
+	found := false
+	for _, f := range findings {
+		if f.ID == "ORD-002B" {
+			found = true
+			if f.Severity != model.SeverityCritical {
+				t.Fatalf("expected ORD-002B severity CRITICAL for active+enabled unit, got %s", f.Severity)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected ORD-002B finding, got %+v", findings)
+	}
+
+	// Inactive/disabled stale custom unit with missing ExecStart should stay HIGH (CAUTION).
+	env.Commands["systemctl is-active cir-demo-http.service"] = sys.CmdResult{ExitCode: 3, Stdout: "inactive\n"}
+	env.Commands["systemctl is-enabled cir-demo-http.service"] = sys.CmdResult{ExitCode: 1, Stdout: "disabled\n"}
+	findingsInactive, _ := CheckBootOrdering(env, model.HostInfo{})
+	foundInactive := false
+	for _, f := range findingsInactive {
+		if f.ID == "ORD-002B" {
+			foundInactive = true
+			if f.Severity != model.SeverityHigh {
+				t.Fatalf("expected ORD-002B severity HIGH for inactive/disabled unit, got %s", f.Severity)
+			}
+		}
+	}
+	if !foundInactive {
+		t.Fatalf("expected ORD-002B finding for inactive unit, got %+v", findingsInactive)
+	}
+}
