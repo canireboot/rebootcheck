@@ -154,8 +154,12 @@ func CheckSystemdAndLocks(env sys.Env, host model.HostInfo, extraServiceFindings
 				continue
 			}
 			st, ok := unitState[unit]
-			if ok && (st == "disabled" || st == "masked") {
+			if ok && st == "masked" {
 				disabledRunning = append(disabledRunning, fmt.Sprintf("%s (%s)", unit, st))
+			} else if ok && st == "disabled" {
+				if !isExternallyActivatedOnBoot(env, unit) {
+					disabledRunning = append(disabledRunning, fmt.Sprintf("%s (%s)", unit, st))
+				}
 			}
 		}
 		if len(disabledRunning) > 0 {
@@ -264,4 +268,39 @@ func checkCustomUnitsInstallSection(env sys.Env) []model.Finding {
 		Evidence:    strings.Join(missingInstall, ", "),
 		Remediation: "Add `[Install]\\nWantedBy=multi-user.target` to the unit file, then run `sudo systemctl daemon-reload && sudo systemctl enable <unit>`.",
 	}}
+}
+
+// isExternallyActivatedOnBoot returns true if a disabled service unit is pulled in
+// or triggered on boot by an enabled/static socket, timer, path, or parent target/service
+// (e.g. gssproxy.service via nfs-client.target on Fedora/RHEL, or socket-activated ssh.service).
+func isExternallyActivatedOnBoot(env sys.Env, unit string) bool {
+	res := env.RunCmd(
+		2*time.Second,
+		"systemctl",
+		"show",
+		"-p", "TriggeredBy",
+		"-p", "WantedBy",
+		"-p", "RequiredBy",
+		"-p", "PartOf",
+		"-p", "BoundBy",
+		"--value",
+		unit,
+	)
+	if res.ExitCode != 0 || strings.TrimSpace(res.Stdout) == "" {
+		return false
+	}
+	seen := make(map[string]bool)
+	for _, field := range strings.Fields(res.Stdout) {
+		parent := strings.TrimSpace(field)
+		if parent == "" || seen[parent] {
+			continue
+		}
+		seen[parent] = true
+		pRes := env.RunCmd(2*time.Second, "systemctl", "is-enabled", parent)
+		pState := strings.TrimSpace(pRes.Stdout)
+		if pState == "enabled" || pState == "enabled-runtime" || pState == "static" || pState == "indirect" {
+			return true
+		}
+	}
+	return false
 }

@@ -309,3 +309,52 @@ func TestRHELBLSRootBootPrefixAndSystemdSymlinkRegressions(t *testing.T) {
 		t.Fatalf("expected SVC-008 for genuine custom unit missing [Install], got %+v", svcFindings)
 	}
 }
+
+func TestSVC004SkipsExternallyActivatedUnitsRegression(t *testing.T) {
+	// Reproduces Fedora 44 live test: gssproxy.service is running with unit-file state `disabled`,
+	// but is pulled in on boot by enabled/static nfs-client.target (`WantedBy=nfs-client.target`).
+	env := sys.NewMockEnv()
+	env.Root = true
+	env.Binaries["systemctl"] = "/usr/bin/systemctl"
+	env.Commands["systemctl --failed --no-legend --plain --no-pager"] = sys.CmdResult{ExitCode: 0, Stdout: ""}
+	env.Commands["systemctl show --property=NeedDaemonReload --value --type=service --state=running"] = sys.CmdResult{ExitCode: 0, Stdout: "no\n"}
+	env.Commands["systemctl list-units --type=service --state=running --no-legend --plain --no-pager"] = sys.CmdResult{
+		ExitCode: 0,
+		Stdout:   "gssproxy.service loaded active running GSSAPI Proxy Daemon\nsshd.service loaded active running OpenSSH\n",
+	}
+	env.Commands["systemctl list-unit-files --type=service --no-legend --plain --no-pager"] = sys.CmdResult{
+		ExitCode: 0,
+		Stdout:   "gssproxy.service disabled\nsshd.service enabled\n",
+	}
+	env.Commands["systemctl show -p TriggeredBy -p WantedBy -p RequiredBy -p PartOf -p BoundBy --value gssproxy.service"] = sys.CmdResult{
+		ExitCode: 0,
+		Stdout:   "\nnfs-client.target\n\n\n\n",
+	}
+	env.Commands["systemctl is-enabled nfs-client.target"] = sys.CmdResult{
+		ExitCode: 0,
+		Stdout:   "enabled\n",
+	}
+
+	findings, _ := CheckSystemdAndLocks(env, model.HostInfo{OSID: "fedora", DistroFamily: "rhel", IsRoot: true})
+	if hasFindingID(findings, "SVC-004") {
+		t.Fatalf("expected NO SVC-004 false positive for dependency-activated gssproxy.service, got %+v", findings)
+	}
+
+	// Negative case: genuinely disabled service with no enabled trigger/parent MUST still trigger SVC-004!
+	env.Commands["systemctl list-units --type=service --state=running --no-legend --plain --no-pager"] = sys.CmdResult{
+		ExitCode: 0,
+		Stdout:   "gssproxy.service loaded active running GSSAPI Proxy Daemon\nnginx.service loaded active running Nginx\n",
+	}
+	env.Commands["systemctl list-unit-files --type=service --no-legend --plain --no-pager"] = sys.CmdResult{
+		ExitCode: 0,
+		Stdout:   "gssproxy.service disabled\nnginx.service disabled\n",
+	}
+	env.Commands["systemctl show -p TriggeredBy -p WantedBy -p RequiredBy -p PartOf -p BoundBy --value nginx.service"] = sys.CmdResult{
+		ExitCode: 0,
+		Stdout:   "\n\n\n\n\n",
+	}
+	findings2, _ := CheckSystemdAndLocks(env, model.HostInfo{OSID: "fedora", DistroFamily: "rhel", IsRoot: true})
+	if !hasFindingID(findings2, "SVC-004") {
+		t.Fatalf("expected SVC-004 for manually-started disabled nginx.service, got %+v", findings2)
+	}
+}
