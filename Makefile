@@ -22,6 +22,7 @@ check-static:
 		exit 1; \
 	fi
 	sh -n scripts/install.sh
+	for f in scripts/sandbox-*.sh; do bash -n "$$f"; done
 	go vet ./...
 	go test -count=1 ./internal/checks -run 'TestArchitectural|TestRepositoryPublicContracts'
 

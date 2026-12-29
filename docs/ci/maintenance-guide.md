@@ -42,6 +42,13 @@ Three independent jobs run in parallel on every push to `main` and every pull re
 3. **`build-release`**:
    - `make build && make release` verifying static `CGO_ENABLED=0` `linux/amd64` and `linux/arm64` compilation and `SHA256SUMS` generation.
 
+### Scheduled Real-Daemon Sandbox Regression (`.github/workflows/sandbox-e2e.yml`)
+
+Runs weekly (`cron: "0 4 * * 1"`) and on manual `workflow_dispatch` with three parallel Docker E2E jobs:
+- `debian-daemon-e2e`: `./scripts/sandbox-e2e.sh` (12 real-daemon suites on Debian 12)
+- `multi-distro-e2e`: `./scripts/sandbox-distros.sh` (Rocky Linux 9, openSUSE Leap 15.6, Arch Linux)
+- `ubuntu-debian-recovery-e2e`: `./scripts/sandbox-ubuntu-debian-verify.sh` (non-root skipped-check escalation & recovery)
+
 ---
 
 ## 3. Troubleshooting Common Failures
