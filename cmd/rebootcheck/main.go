@@ -174,6 +174,10 @@ func runSnapshot(args []string) int {
 		}
 		return 3
 	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "unexpected argument %q for snapshot (usage: rebootcheck snapshot [-o file.json])\n", fs.Arg(0))
+		return 3
+	}
 
 	env := sys.NewRealEnv()
 	snap := snapshot.Capture(env)

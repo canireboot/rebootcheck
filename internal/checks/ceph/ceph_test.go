@@ -119,3 +119,73 @@ func hasFinding(findings []model.Finding, id string) bool {
 	}
 	return false
 }
+
+// TestParseClusterStatusPGFormats prevents regression of RC-03 (single-line `pgs:` output
+// silently skipped or truncated after the first PG state).
+func TestParseClusterStatusPGFormats(t *testing.T) {
+	cases := []struct {
+		name         string
+		statusOut    string
+		wantInactive int
+		wantDegraded int
+	}{
+		{
+			name:         "single-line pgs with clean and stale+inactive",
+			statusOut:    "  data:\n    pgs: 126 active+clean, 2 stale+inactive\n",
+			wantInactive: 1,
+			wantDegraded: 0,
+		},
+		{
+			name:         "single-line pgs with clean, degraded, and down+peering",
+			statusOut:    "  data:\n    pgs: 120 active+clean, 6 active+undersized+degraded, 2 down+peering\n",
+			wantInactive: 1,
+			wantDegraded: 1,
+		},
+		{
+			name:         "single-line pgs with only degraded state",
+			statusOut:    "  data:\n    pgs: 4 active+recovery_wait+degraded\n",
+			wantInactive: 0,
+			wantDegraded: 1,
+		},
+		{
+			name:         "single-line pgs all active+clean (no false positive)",
+			statusOut:    "  data:\n    pgs: 128 active+clean\n",
+			wantInactive: 0,
+			wantDegraded: 0,
+		},
+		{
+			name: "multi-line pgs with mixed states",
+			statusOut: `  data:
+    pgs:     116 active+clean
+             10 active+undersized+degraded
+             2 incomplete
+`,
+			wantInactive: 1,
+			wantDegraded: 1,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := ParseClusterStatus("HEALTH_WARN noout flag(s) set", tc.statusOut)
+			if len(st.InactivePGStates) != tc.wantInactive {
+				t.Errorf("InactivePGStates=%v (len %d), want len %d", st.InactivePGStates, len(st.InactivePGStates), tc.wantInactive)
+			}
+			if len(st.DegradedPGStates) != tc.wantDegraded {
+				t.Errorf("DegradedPGStates=%v (len %d), want len %d", st.DegradedPGStates, len(st.DegradedPGStates), tc.wantDegraded)
+			}
+		})
+	}
+}
+
+func FuzzParseClusterStatus(f *testing.F) {
+	f.Add("HEALTH_OK", "  data:\n    pgs: 128 active+clean\n")
+	f.Add("HEALTH_WARN noout", "  data:\n    pgs: 126 active+clean, 2 stale+inactive\n")
+	f.Add("HEALTH_ERR 1 pgs down", "  services:\n    mon: 3 daemons, quorum a,b,c\n    osd: 6 osds: 5 up, 6 in\n  data:\n    pgs: 100 active+clean, 4 active+degraded, 1 down\n")
+
+	f.Fuzz(func(t *testing.T, healthOut, statusOut string) {
+		st := ParseClusterStatus(healthOut, statusOut)
+		// Invariant: evaluation must never panic for arbitrary Ceph CLI output.
+		_ = EvaluateCluster(st, model.HostInfo{Hostname: "ceph-fuzz"}, true)
+	})
+}

@@ -7,7 +7,8 @@ on:
     branches: [main]
 
 jobs:
-  test-and-build:
+  static-and-contracts:
+    name: Static Analysis & Contracts
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -18,27 +19,38 @@ jobs:
         with:
           go-version: "1.24"
 
-      - name: Check formatting
-        run: |
-          unformatted=$(gofmt -l .)
-          if [ -n "$unformatted" ]; then
-            echo "Unformatted files:"
-            echo "$unformatted"
-            exit 1
-          fi
+      - name: Run fast static checks, AST guardrails, and public contract gates
+        run: make check-static
 
-      - name: Verify zero third-party dependencies
-        run: |
-          if grep -q '^require' go.mod; then
-            echo "Error: go.mod must remain dependency-free (Go stdlib only)."
-            exit 1
-          fi
+  test-race:
+    name: Unit, Property & Race Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - name: Run go vet
-        run: go vet ./...
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
 
-      - name: Run unit tests with race detector
+      - name: Run full test suite with race detector
         run: go test -v -race -count=1 ./...
+
+      - name: Run bounded Ceph parser fuzz check
+        run: go test -run='^$' -fuzz=FuzzParseClusterStatus -fuzztime=5s ./internal/checks/ceph
+
+  build-release:
+    name: Static Cross-Arch Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
 
       - name: Build static Linux amd64 & arm64 binaries
         run: make build && make release

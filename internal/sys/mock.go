@@ -21,6 +21,7 @@ type MockEnv struct {
 	Binaries map[string]string
 	Commands map[string]CmdResult
 	Stats    map[string]FSStat
+	LocalIPs []string
 }
 
 func NewMockEnv() *MockEnv {
@@ -153,6 +154,11 @@ func (m *MockEnv) Statfs(path string) (FSStat, error) {
 }
 
 func (m *MockEnv) LocalIPv4s() ([]string, error) {
+	if len(m.LocalIPs) > 0 {
+		out := make([]string, len(m.LocalIPs))
+		copy(out, m.LocalIPs)
+		return out, nil
+	}
 	return nil, os.ErrNotExist
 }
 

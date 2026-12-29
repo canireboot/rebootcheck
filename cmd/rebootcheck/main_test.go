@@ -164,3 +164,55 @@ func TestParseCategoriesAcceptsAllKnownCategories(t *testing.T) {
 		t.Fatalf("expected empty string to select all categories (nil, nil), got (%v, %v)", empty, err)
 	}
 }
+
+func TestReorderFlagsBeforeArgs(t *testing.T) {
+	valueFlags := map[string]bool{"--format": true, "-format": true}
+	cases := []struct {
+		name string
+		in   []string
+		want []string
+	}{
+		{
+			name: "trailing --format json after file",
+			in:   []string{"/tmp/pre.json", "--format", "json"},
+			want: []string{"--format", "json", "/tmp/pre.json"},
+		},
+		{
+			name: "trailing --format=json and --no-color after file",
+			in:   []string{"/tmp/pre.json", "--format=json", "--no-color"},
+			want: []string{"--format=json", "--no-color", "/tmp/pre.json"},
+		},
+		{
+			name: "double-dash stops flag reordering",
+			in:   []string{"--no-color", "--", "--not-a-flag.json"},
+			want: []string{"--no-color", "--not-a-flag.json"},
+		},
+		{
+			name: "flags already before positional arg",
+			in:   []string{"-format", "text", "--no-color", "baseline.json"},
+			want: []string{"-format", "text", "--no-color", "baseline.json"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := reorderFlagsBeforeArgs(tc.in, valueFlags)
+			if strings.Join(got, "\x00") != strings.Join(tc.want, "\x00") {
+				t.Fatalf("reorderFlagsBeforeArgs(%v) = %v, want %v", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSnapshotRejectsUnexpectedArgsWithExit3(t *testing.T) {
+	code, stdout, stderr := captureRun(t, []string{"snapshot", "unexpected-positional.json"})
+	if code != 3 {
+		t.Fatalf("expected exit 3 for unexpected snapshot positional arg, got %d (stdout=%q stderr=%q)", code, stdout, stderr)
+	}
+	if strings.TrimSpace(stdout) != "" {
+		t.Fatalf("expected empty stdout on invalid snapshot args, got %q", stdout)
+	}
+	if !strings.Contains(stderr, "unexpected argument") {
+		t.Fatalf("expected stderr to mention unexpected argument, got %q", stderr)
+	}
+}
