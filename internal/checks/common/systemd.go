@@ -276,28 +276,51 @@ func checkCustomUnitsInstallSection(env sys.Env) []model.Finding {
 	}}
 }
 
-// isExternallyActivatedOnBoot returns true if a disabled service unit is pulled in
-// or triggered on boot by an enabled/static socket, timer, path, or parent target/service
-// (e.g. gssproxy.service via nfs-client.target on Fedora/RHEL, or socket-activated ssh.service).
+// isExternallyActivatedOnBoot returns true if a disabled service unit is D-Bus
+// on-demand activated (Type=dbus or BusName= set) or pulled in / triggered on boot
+// by an enabled/static socket, timer, path, or parent target/service
+// (e.g. gssproxy.service via nfs-client.target on Fedora/RHEL, upower.service via D-Bus,
+// or socket-activated ssh.service).
 func isExternallyActivatedOnBoot(env sys.Env, unit string) bool {
 	res := env.RunCmd(
 		2*time.Second,
 		"systemctl",
 		"show",
+		"-p", "Type",
+		"-p", "BusName",
 		"-p", "TriggeredBy",
 		"-p", "WantedBy",
 		"-p", "RequiredBy",
 		"-p", "PartOf",
 		"-p", "BoundBy",
-		"--value",
 		unit,
 	)
 	if res.ExitCode != 0 || strings.TrimSpace(res.Stdout) == "" {
 		return false
 	}
+	var parents []string
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		if v == "" {
+			continue
+		}
+		switch k {
+		case "Type":
+			if v == "dbus" {
+				return true
+			}
+		case "BusName":
+			return true
+		case "TriggeredBy", "WantedBy", "RequiredBy", "PartOf", "BoundBy":
+			parents = append(parents, strings.Fields(v)...)
+		}
+	}
 	seen := make(map[string]bool)
-	for _, field := range strings.Fields(res.Stdout) {
-		parent := strings.TrimSpace(field)
+	for _, parent := range parents {
 		if parent == "" || seen[parent] {
 			continue
 		}

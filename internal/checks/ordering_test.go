@@ -323,15 +323,19 @@ func TestSVC004SkipsExternallyActivatedUnitsRegression(t *testing.T) {
 	env.Commands["systemctl show --property=NeedDaemonReload --value --type=service --state=running"] = sys.CmdResult{ExitCode: 0, Stdout: "no\n"}
 	env.Commands["systemctl list-units --type=service --state=running --no-legend --plain --no-pager"] = sys.CmdResult{
 		ExitCode: 0,
-		Stdout:   "gssproxy.service loaded active running GSSAPI Proxy Daemon\nsshd.service loaded active running OpenSSH\n",
+		Stdout:   "gssproxy.service loaded active running GSSAPI Proxy Daemon\nupower.service loaded active running Daemon for power management\nsshd.service loaded active running OpenSSH\n",
 	}
 	env.Commands["systemctl list-unit-files --type=service --no-legend --plain --no-pager"] = sys.CmdResult{
 		ExitCode: 0,
-		Stdout:   "gssproxy.service disabled\nsshd.service enabled\n",
+		Stdout:   "gssproxy.service disabled\nupower.service disabled\nsshd.service enabled\n",
 	}
-	env.Commands["systemctl show -p TriggeredBy -p WantedBy -p RequiredBy -p PartOf -p BoundBy --value gssproxy.service"] = sys.CmdResult{
+	env.Commands["systemctl show -p Type -p BusName -p TriggeredBy -p WantedBy -p RequiredBy -p PartOf -p BoundBy gssproxy.service"] = sys.CmdResult{
 		ExitCode: 0,
-		Stdout:   "\nnfs-client.target\n\n\n\n",
+		Stdout:   "Type=forking\nBusName=\nTriggeredBy=\nWantedBy=nfs-client.target\nRequiredBy=\nPartOf=\nBoundBy=\n",
+	}
+	env.Commands["systemctl show -p Type -p BusName -p TriggeredBy -p WantedBy -p RequiredBy -p PartOf -p BoundBy upower.service"] = sys.CmdResult{
+		ExitCode: 0,
+		Stdout:   "Type=dbus\nBusName=org.freedesktop.UPower\nTriggeredBy=\nWantedBy=\nRequiredBy=\nPartOf=\nBoundBy=\n",
 	}
 	env.Commands["systemctl is-enabled nfs-client.target"] = sys.CmdResult{
 		ExitCode: 0,
@@ -340,7 +344,7 @@ func TestSVC004SkipsExternallyActivatedUnitsRegression(t *testing.T) {
 
 	findings, _ := CheckSystemdAndLocks(env, model.HostInfo{OSID: "fedora", DistroFamily: "rhel", IsRoot: true})
 	if hasFindingID(findings, "SVC-004") {
-		t.Fatalf("expected NO SVC-004 false positive for dependency-activated gssproxy.service, got %+v", findings)
+		t.Fatalf("expected NO SVC-004 false positive for dependency/dbus-activated units, got %+v", findings)
 	}
 
 	// Negative case: genuinely disabled service with no enabled trigger/parent MUST still trigger SVC-004!
@@ -352,9 +356,9 @@ func TestSVC004SkipsExternallyActivatedUnitsRegression(t *testing.T) {
 		ExitCode: 0,
 		Stdout:   "gssproxy.service disabled\nnginx.service disabled\n",
 	}
-	env.Commands["systemctl show -p TriggeredBy -p WantedBy -p RequiredBy -p PartOf -p BoundBy --value nginx.service"] = sys.CmdResult{
+	env.Commands["systemctl show -p Type -p BusName -p TriggeredBy -p WantedBy -p RequiredBy -p PartOf -p BoundBy nginx.service"] = sys.CmdResult{
 		ExitCode: 0,
-		Stdout:   "\n\n\n\n\n",
+		Stdout:   "Type=forking\nBusName=\nTriggeredBy=\nWantedBy=\nRequiredBy=\nPartOf=\nBoundBy=\n",
 	}
 	findings2, _ := CheckSystemdAndLocks(env, model.HostInfo{OSID: "fedora", DistroFamily: "rhel", IsRoot: true})
 	if !hasFindingID(findings2, "SVC-004") {
