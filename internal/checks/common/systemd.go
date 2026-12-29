@@ -229,6 +229,10 @@ func checkCustomUnitsInstallSection(env sys.Env) []model.Finding {
 
 	var missingInstall []string
 	for _, p := range files {
+		// Skip systemd Alias=/mask symlinks (e.g. dbus.service -> /usr/lib/systemd/system/dbus-broker.service)
+		if target, err := env.Readlink(p); err == nil && target != "" {
+			continue
+		}
 		raw, err := env.ReadFile(p)
 		if err != nil {
 			continue

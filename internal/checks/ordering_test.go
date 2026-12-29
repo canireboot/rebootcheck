@@ -258,3 +258,54 @@ WantedBy=multi-user.target
 		t.Fatalf("expected ORD-002B finding for inactive unit, got %+v", findingsInactive)
 	}
 }
+
+func TestRHELBLSRootBootPrefixAndSystemdSymlinkRegressions(t *testing.T) {
+	// Reproduces Rocky Linux 9.9 bare-metal findings:
+	// 1. BLS entries on single-partition /boot use `linux /boot/vmlinuz-...` (already rooted at /boot/)
+	// 2. /etc/systemd/system/dbus.service is an Alias= symlink to /usr/lib/systemd/system/dbus-broker.service
+	env := sys.NewMockEnv()
+	env.Root = true
+	env.Kernel = "5.14.0-741.37.1.el9_9.x86_64"
+	env.Dirs["/boot"] = []string{
+		"vmlinuz-5.14.0-741.37.1.el9_9.x86_64",
+		"initramfs-5.14.0-741.37.1.el9_9.x86_64.img",
+		"loader",
+	}
+	env.Dirs["/boot/loader/entries"] = []string{"rocky9.conf"}
+	env.Dirs["/lib/modules"] = []string{env.Kernel}
+	env.Dirs["/lib/modules/"+env.Kernel] = []string{}
+	env.Files["/boot/vmlinuz-5.14.0-741.37.1.el9_9.x86_64"] = "kernel"
+	env.Files["/boot/initramfs-5.14.0-741.37.1.el9_9.x86_64.img"] = "initrd"
+	env.Files["/boot/grub2/grub.cfg"] = "blscfg\n"
+	env.Files["/boot/loader/entries/rocky9.conf"] = "title Rocky Linux 9.9\nlinux /boot/vmlinuz-5.14.0-741.37.1.el9_9.x86_64\ninitrd /boot/initramfs-5.14.0-741.37.1.el9_9.x86_64.img\n"
+
+	host := model.HostInfo{OSID: "rocky", DistroFamily: "rhel", Kernel: env.Kernel, IsRoot: true}
+	bootFindings, _ := CheckBootIntegrity(env, host)
+	if hasFindingID(bootFindings, "BOOT-004B") {
+		t.Fatalf("expected NO BOOT-004B false positive when BLS uses /boot/vmlinuz-... and file exists, got %+v", bootFindings)
+	}
+
+	// Negative case: delete the kernel -> BOOT-004B MUST still fire!
+	delete(env.Files, "/boot/vmlinuz-5.14.0-741.37.1.el9_9.x86_64")
+	bootBroken, _ := CheckBootIntegrity(env, host)
+	if !hasFindingID(bootBroken, "BOOT-004B") {
+		t.Fatalf("expected BOOT-004B when kernel referenced by BLS is actually missing, got %+v", bootBroken)
+	}
+
+	// SVC-008 symlink regression: Alias= symlinks in /etc/systemd/system/*.service must be ignored
+	env.Files["/etc/systemd/system/dbus.service"] = "[Unit]\nDescription=D-Bus\n[Service]\nExecStart=/usr/bin/dbus-broker-launch\n"
+	env.Links["/etc/systemd/system/dbus.service"] = "/usr/lib/systemd/system/dbus-broker.service"
+	// Genuine custom unit without [Install] MUST still trigger SVC-008
+	env.Files["/etc/systemd/system/custom-broken.service"] = "[Unit]\nDescription=Custom\n[Service]\nExecStart=/usr/bin/true\n"
+	svcFindings, _ := CheckSystemdAndLocks(env, host)
+	for _, f := range svcFindings {
+		if f.ID == "SVC-008" {
+			if f.Evidence != "custom-broken.service" {
+				t.Fatalf("expected SVC-008 evidence to list only custom-broken.service (ignoring symlink dbus.service), got %q", f.Evidence)
+			}
+		}
+	}
+	if !hasFindingID(svcFindings, "SVC-008") {
+		t.Fatalf("expected SVC-008 for genuine custom unit missing [Install], got %+v", svcFindings)
+	}
+}

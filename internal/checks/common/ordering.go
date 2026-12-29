@@ -77,6 +77,10 @@ func loadCustomServiceUnits(env sys.Env) []parsedUnit {
 
 	var units []parsedUnit
 	for _, p := range files {
+		// Skip systemd Alias=/mask symlinks (e.g. dbus.service -> /usr/lib/systemd/system/dbus-broker.service)
+		if target, err := env.Readlink(p); err == nil && target != "" {
+			continue
+		}
 		rawBytes, err := env.ReadFile(p)
 		if err != nil {
 			continue
@@ -229,7 +233,13 @@ func checkNetworkOnlineOrdering(env sys.Env, units []parsedUnit) []model.Finding
 	}
 	if len(usesNetOnline) > 0 {
 		if _, err := env.LookPath("systemctl"); err == nil {
-			waitHelpers := []string{"systemd-networkd-wait-online.service", "NetworkManager-wait-online.service", "ifupdown-wait-online.service"}
+			waitHelpers := []string{
+				"systemd-networkd-wait-online.service",
+				"NetworkManager-wait-online.service",
+				"ifupdown-wait-online.service",
+				"wicked.service",
+				"network.service",
+			}
 			anyEnabled := false
 			anyChecked := false
 			for _, h := range waitHelpers {
@@ -255,15 +265,21 @@ func checkNetworkOnlineOrdering(env sys.Env, units []parsedUnit) []model.Finding
 					anyEnabled = true
 				}
 			}
+			// Also recognize any provider explicitly linked into network-online.target.wants
+			if anyChecked && !anyEnabled {
+				if wants, err := env.Glob("/etc/systemd/system/network-online.target.wants/*.service"); err == nil && len(wants) > 0 {
+					anyEnabled = true
+				}
+			}
 			if anyChecked && !anyEnabled {
 				findings = append(findings, model.Finding{
 					ID:          "ORD-001B",
 					Category:    model.CategoryOrdering,
 					Severity:    model.SeverityHigh,
 					Title:       "Services wait on network-online.target, but no wait-online service is enabled",
-					Detail:      "Without an enabled wait-online helper (systemd-networkd-wait-online, NetworkManager-wait-online, ifupdown-wait-online, or Debian networking.service), network-online.target is a silent no-op and dependent services race boot networking.",
+					Detail:      "Without an enabled wait-online helper (systemd-networkd-wait-online, NetworkManager-wait-online, ifupdown-wait-online, wicked, or Debian networking.service), network-online.target is a silent no-op and dependent services race boot networking.",
 					Evidence:    "Units waiting on network-online.target: " + strings.Join(usesNetOnline, ", "),
-					Remediation: "Enable the wait-online service matching your network manager (e.g., `sudo systemctl enable systemd-networkd-wait-online.service`).",
+					Remediation: "Enable the wait-online service matching your network manager (e.g., `sudo systemctl enable systemd-networkd-wait-online.service` or `NetworkManager-wait-online.service`).",
 				})
 			}
 		}

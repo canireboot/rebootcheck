@@ -192,7 +192,9 @@ func checkLoaderEntries(env sys.Env, espRoot, entriesDir string) []model.Finding
 			rel := strings.TrimPrefix(fields[1], "/")
 			targetInESP := filepath.Join(espRoot, rel)
 			targetInBoot := filepath.Join("/boot", rel)
-			if !env.FileExists(targetInESP) && !env.FileExists(targetInBoot) {
+			directPath := filepath.Clean(fields[1])
+			directExists := (strings.HasPrefix(directPath, "/boot/") || strings.HasPrefix(directPath, filepath.Clean(espRoot)+"/")) && env.FileExists(directPath)
+			if !directExists && !env.FileExists(targetInESP) && !env.FileExists(targetInBoot) {
 				broken = append(broken, fmt.Sprintf("%s -> missing %s (%s)", filepath.Base(ef), fields[1], key))
 			}
 		}
