@@ -292,16 +292,19 @@ func TestRHELBLSRootBootPrefixAndSystemdSymlinkRegressions(t *testing.T) {
 		t.Fatalf("expected BOOT-004B when kernel referenced by BLS is actually missing, got %+v", bootBroken)
 	}
 
-	// SVC-008 symlink regression: Alias= symlinks in /etc/systemd/system/*.service must be ignored
+	// SVC-008 symlink, snapd, and socket-activated regressions
 	env.Files["/etc/systemd/system/dbus.service"] = "[Unit]\nDescription=D-Bus\n[Service]\nExecStart=/usr/bin/dbus-broker-launch\n"
 	env.Links["/etc/systemd/system/dbus.service"] = "/usr/lib/systemd/system/dbus-broker.service"
+	env.Files["/etc/systemd/system/snap.lxd.daemon.service"] = "[Unit]\nDescription=Snap LXD\n[Service]\nExecStart=/usr/bin/snap run lxd.daemon\n"
+	env.Files["/etc/systemd/system/my-sock.service"] = "[Unit]\nDescription=Socket activated\n[Service]\nExecStart=/usr/bin/true\n"
+	env.Files["/etc/systemd/system/my-sock.socket"] = "[Socket]\nListenStream=8080\n"
 	// Genuine custom unit without [Install] MUST still trigger SVC-008
 	env.Files["/etc/systemd/system/custom-broken.service"] = "[Unit]\nDescription=Custom\n[Service]\nExecStart=/usr/bin/true\n"
 	svcFindings, _ := CheckSystemdAndLocks(env, host)
 	for _, f := range svcFindings {
 		if f.ID == "SVC-008" {
 			if f.Evidence != "custom-broken.service" {
-				t.Fatalf("expected SVC-008 evidence to list only custom-broken.service (ignoring symlink dbus.service), got %q", f.Evidence)
+				t.Fatalf("expected SVC-008 evidence to list only custom-broken.service (ignoring symlink/snap/socket units), got %q", f.Evidence)
 			}
 		}
 	}

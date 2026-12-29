@@ -243,12 +243,18 @@ func checkCustomUnitsInstallSection(env sys.Env) []model.Finding {
 		}
 		text := string(raw)
 		base := filepath.Base(p)
-		if strings.Contains(base, "@.service") || strings.Contains(text, "Type=oneshot") {
+		if strings.Contains(base, "@.service") ||
+			strings.HasPrefix(base, "snap.") ||
+			strings.Contains(text, "X-Snapd-") ||
+			strings.Contains(text, "Type=oneshot") {
 			continue
 		}
 		if !strings.Contains(text, "WantedBy=") && !strings.Contains(text, "RequiredBy=") {
-			timerPath := strings.TrimSuffix(p, ".service") + ".timer"
-			if env.FileExists(timerPath) {
+			stem := strings.TrimSuffix(p, ".service")
+			if env.FileExists(stem+".timer") || env.FileExists(stem+".socket") || env.FileExists(stem+".path") {
+				continue
+			}
+			if sockMatches, err := env.Glob(stem + ".*.socket"); err == nil && len(sockMatches) > 0 {
 				continue
 			}
 			missingInstall = append(missingInstall, base)
