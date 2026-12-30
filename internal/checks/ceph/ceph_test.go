@@ -102,6 +102,9 @@ func TestHealthyCephWithNooutReturnsZeroIssues(t *testing.T) {
 `,
 	}
 
+	// A noout flag alone cannot establish the safety of the local OSD set.
+	env.Commands["ceph osd tree --format json"] = sys.CmdResult{Stdout: `{"nodes":[{"type":"host","name":"ceph-node-01","children":[0,1,2]}]}`}
+	env.Commands["ceph osd ok-to-stop 0 1 2"] = sys.CmdResult{Stdout: "OSDs 0,1,2 are ok to stop"}
 	findings, ok := CheckAll(env, model.HostInfo{Hostname: "ceph-node-01", IsProxmox: false})
 	if !ok {
 		t.Fatalf("expected CheckAll to run")
@@ -188,4 +191,17 @@ func FuzzParseClusterStatus(f *testing.F) {
 		// Invariant: evaluation must never panic for arbitrary Ceph CLI output.
 		_ = EvaluateCluster(st, model.HostInfo{Hostname: "ceph-fuzz"}, true)
 	})
+}
+
+func TestStandalonePGStatesAndSingleMonitor(t *testing.T) {
+	for _, state := range []string{"inactive", "unknown", "undersized", "backfill_wait"} {
+		st := ParseClusterStatus("HEALTH_WARN noout flag(s) set", "pgs: 1 "+state)
+		if !hasFinding(EvaluateCluster(st, model.HostInfo{}, false), "CEPH-004") {
+			t.Errorf("missed standalone PG state %s", state)
+		}
+	}
+	st := ParseClusterStatus("HEALTH_OK", "mon: 1 daemons, quorum a")
+	if !hasFinding(EvaluateCluster(st, model.HostInfo{Hostname: "a"}, true), "CEPH-003") {
+		t.Error("only monitor will stop")
+	}
 }

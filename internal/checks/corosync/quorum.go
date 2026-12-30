@@ -136,6 +136,7 @@ func InspectQuorumState(env sys.Env, host model.HostInfo) (QuorumState, bool) {
 	var raw string
 	var source string
 	var lastErr string
+	toolNotQuorate := false
 
 	if host.IsProxmox {
 		if _, err := env.LookPath("pvecm"); err == nil {
@@ -156,10 +157,11 @@ func InspectQuorumState(env sys.Env, host model.HostInfo) (QuorumState, bool) {
 	if raw == "" {
 		if _, err := env.LookPath("corosync-quorumtool"); err == nil {
 			res := env.RunCmd(3*time.Second, "corosync-quorumtool", "-s")
-			// corosync-quorumtool returns exit code 0 when quorate, 1 when not quorate (valid stdout)
-			if (res.ExitCode == 0 || res.ExitCode == 1) && strings.TrimSpace(res.Stdout) != "" {
+			// corosync-quorumtool -s uses 2 for not quorate and 1 for a generic error.
+			if (res.ExitCode == 0 || res.ExitCode == 2) && strings.TrimSpace(res.Stdout) != "" {
 				raw = res.Stdout
 				source = "corosync-quorumtool"
+				toolNotQuorate = res.ExitCode == 2
 			} else if configured {
 				lastErr = describeCmdFailure("corosync-quorumtool -s", res)
 			}
@@ -182,6 +184,10 @@ func InspectQuorumState(env sys.Env, host model.HostInfo) (QuorumState, bool) {
 	}
 
 	st := ParseQuorumOutput(raw, source)
+	if toolNotQuorate && st.Quorate {
+		st.Recognized = false
+		st.InaccessibleReason = "corosync-quorumtool exit status 2 conflicts with Quorate: Yes"
+	}
 
 	// Genuine standalone single-node without corosync.conf
 	if !configured && st.Recognized && st.Nodes <= 1 && st.ExpectedVotes <= 1 && st.TotalVotes <= 1 && !st.QDeviceConfigured {
@@ -202,11 +208,13 @@ func InspectQuorumState(env sys.Env, host model.HostInfo) (QuorumState, bool) {
 // ParseQuorumOutput parses the shared votequorum format produced by both `pvecm status` and `corosync-quorumtool -s`.
 func ParseQuorumOutput(out, source string) QuorumState {
 	st := QuorumState{
-		Source:     source,
-		Quorate:    true,
+		Source: source,
+
 		LocalVotes: 1,
 	}
 
+	sawStatus := false
+	duplicate := false
 	sawQuorum := false
 	sawTotal := false
 	var memberNodeVotes []int
@@ -221,6 +229,7 @@ func ParseQuorumOutput(out, source string) QuorumState {
 		case strings.HasPrefix(trimmed, "Highest expected:"):
 			st.HighestExpected = parseLeadingInt(strings.TrimPrefix(trimmed, "Highest expected:"))
 		case strings.HasPrefix(trimmed, "Total votes:"):
+			duplicate = duplicate || sawTotal
 			st.TotalVotes = parseLeadingInt(strings.TrimPrefix(trimmed, "Total votes:"))
 			sawTotal = true
 		case strings.HasPrefix(trimmed, "Node votes:"):
@@ -229,11 +238,14 @@ func ParseQuorumOutput(out, source string) QuorumState {
 				st.LocalIdentityKnown = true
 			}
 		case strings.HasPrefix(trimmed, "Quorum:"):
+			duplicate = duplicate || sawQuorum
 			st.Quorum = parseLeadingInt(strings.TrimPrefix(trimmed, "Quorum:"))
 			sawQuorum = true
 		case strings.HasPrefix(trimmed, "Quorate:"):
+			duplicate = duplicate || sawStatus
 			val := strings.TrimSpace(strings.TrimPrefix(trimmed, "Quorate:"))
 			st.Quorate = strings.EqualFold(val, "Yes")
+			sawStatus = st.Quorate || strings.EqualFold(val, "No")
 		case strings.HasPrefix(trimmed, "Flags:"):
 			flagsText := strings.TrimSpace(strings.TrimPrefix(trimmed, "Flags:"))
 			if strings.Contains(flagsText, "2Node") {
@@ -297,7 +309,7 @@ func ParseQuorumOutput(out, source string) QuorumState {
 		}
 	}
 
-	st.Recognized = sawQuorum && sawTotal
+	st.Recognized = !duplicate && sawStatus && sawQuorum && sawTotal && st.Quorum > 0 && st.TotalVotes > 0
 	return st
 }
 
@@ -312,7 +324,7 @@ func EvaluateQuorum(st QuorumState, host model.HostInfo, ids QuorumRuleIDs) []mo
 	if !st.Recognized {
 		reason := st.InaccessibleReason
 		if reason == "" {
-			reason = fmt.Sprintf("unrecognized membership/quorum format from `%s` (missing Quorum/Total votes fields)", st.Source)
+			reason = fmt.Sprintf("unrecognized membership/quorum format from `%s` (missing or invalid Quorate, Quorum or Total votes)", st.Source)
 		}
 		findings = append(findings, model.Finding{
 			ID:          "CORO-007",
@@ -596,6 +608,9 @@ func parseLeadingInt(s string) int {
 	if len(fields) == 0 {
 		return 0
 	}
-	v, _ := strconv.Atoi(fields[0])
-	return v
+	v, err := strconv.ParseUint(fields[0], 10, 32)
+	if err != nil {
+		return 0
+	}
+	return int(v)
 }

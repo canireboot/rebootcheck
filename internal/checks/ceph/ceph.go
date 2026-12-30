@@ -18,6 +18,7 @@ type ClusterStatus struct {
 	HealthErr        bool
 	HealthDetail     string
 	NooutSet         bool
+	NooutUnknown     bool
 	MonTotal         int
 	MonInQuorum      int
 	MonQuorumNames   []string
@@ -43,16 +44,13 @@ var (
 	reMonDaemons = regexp.MustCompile(`mon:\s+(\d+)\s+daemons?.*?quorum\s+([^\s(]+)`)
 	reMonOutOf   = regexp.MustCompile(`(\d+)\s+out\s+of\s+(\d+)\s+mons?\s+in\s+quorum`)
 	reOSDCounts  = regexp.MustCompile(`(\d+)\s+osds?:\s+(\d+)\s+up.*?(\d+)\s+in`)
+	reCleanPG    = regexp.MustCompile(`(?m)^\s*(?:pgs:\s*)?[1-9][0-9]*\s+active\+clean\b`)
 	rePGState    = regexp.MustCompile(`(\d+)\s+([a-z0-9_+]+)`)
 )
 
-// IsConfigured reports whether this host has Ceph configured and the `ceph` CLI available.
+// IsConfigured reports configuration independently of whether the CLI is installed.
 func IsConfigured(env sys.Env) bool {
-	if !env.FileExists("/etc/ceph/ceph.conf") {
-		return false
-	}
-	_, err := env.LookPath("ceph")
-	return err == nil
+	return env.FileExists("/etc/ceph/ceph.conf") || env.FileExists("/etc/pve/ceph.conf")
 }
 
 // CheckAll runs independent, strictly read-only Ceph storage cluster pre-reboot checks:
@@ -63,26 +61,60 @@ func CheckAll(env sys.Env, host model.HostInfo) ([]model.Finding, bool) {
 		return nil, false
 	}
 
+	if _, err := env.LookPath("ceph"); err != nil {
+		return []model.Finding{incompleteStatus("ceph command unavailable")}, true
+	}
 	healthRes := env.RunCmd(4*time.Second, "ceph", "health", "detail")
 	statusRes := env.RunCmd(4*time.Second, "ceph", "-s")
 	if healthRes.ExitCode != 0 && statusRes.ExitCode != 0 {
 		reason := classifyCephFailure("ceph -s / ceph health detail", statusRes, healthRes)
-		return []model.Finding{{
-			ID:          "CEPH-006",
-			Category:    model.CategoryVirt,
-			Severity:    model.SeverityWarn,
-			Title:       "Ceph cluster status could not be verified (incomplete evidence)",
-			Detail:      "Ceph is configured on this host, but read-only cluster inspection failed or timed out. Do not assume storage is safe for reboot.",
-			Evidence:    reason,
-			Remediation: "Verify local Ceph admin keyring permissions and cluster reachability (`sudo ceph -s`) before rebooting.",
-		}}, true
+		return []model.Finding{incompleteStatus(reason)}, true
 	}
 
-	st := ParseClusterStatus(healthRes.Stdout, statusRes.Stdout)
+	// Retain independently observed blockers even when the other command failed.
+	healthOut, statusOut := healthRes.Stdout, statusRes.Stdout
+	if healthRes.ExitCode != 0 {
+		healthOut = ""
+	}
+	if statusRes.ExitCode != 0 {
+		statusOut = ""
+	}
+	st := ParseClusterStatus(healthOut, statusOut)
+	health := strings.Fields(healthOut)
+	validHealth := len(health) > 0 && (health[0] == "HEALTH_OK" || health[0] == "HEALTH_WARN" || health[0] == "HEALTH_ERR")
+	st.NooutUnknown = !validHealth
 	localHasMon := isLocalMonHost(env, host, st.MonQuorumNames)
 	osdStop := assessLocalOSDStop(env, host)
+	findings := EvaluateClusterWithOSDStop(st, host, localHasMon, osdStop)
 
-	return EvaluateClusterWithOSDStop(st, host, localHasMon, osdStop), true
+	validMon := st.MonTotal > 0 && st.MonInQuorum > 0 && st.MonInQuorum <= st.MonTotal
+	validOSD := st.OSDTotal > 0 && st.OSDUp <= st.OSDTotal && st.OSDIn <= st.OSDTotal
+	seenMons := make(map[string]bool)
+	for _, name := range st.MonQuorumNames {
+		if seenMons[name] {
+			validMon = false
+		}
+		seenMons[name] = true
+	}
+	validPG := reCleanPG.MatchString(statusOut) || len(st.InactivePGStates)+len(st.DegradedPGStates) > 0
+	if !validHealth || !validMon || !validOSD || !validPG {
+		reason := fmt.Sprintf("ceph health detail exit %d, ceph -s exit %d, verify health, MON, OSD and PG state", healthRes.ExitCode, statusRes.ExitCode)
+		for i := range findings {
+			if findings[i].ID == "CEPH-006" {
+				findings[i].Evidence += ". " + reason
+				return findings, true
+			}
+		}
+		findings = append(findings, incompleteStatus(reason))
+	}
+	return findings, true
+}
+
+func incompleteStatus(reason string) model.Finding {
+	return model.Finding{ID: "CEPH-006", Category: model.CategoryVirt, Severity: model.SeverityWarn,
+		Title:    "Ceph cluster status could not be verified (incomplete evidence)",
+		Detail:   "Ceph is configured, but the available evidence cannot establish storage readiness.",
+		Evidence: reason, Remediation: "Verify ceph health detail and ceph -s with the appropriate read-only permissions."}
 }
 
 // ParseClusterStatus parses both `ceph health detail` and `ceph -s` output into structured metrics.
@@ -137,18 +169,7 @@ func ParseClusterStatus(healthOut, statusOut string) ClusterStatus {
 			st.OSDIn, _ = strconv.Atoi(m[3])
 		}
 
-		if strings.Contains(low, "active+") || strings.Contains(low, "incomplete") ||
-			strings.Contains(low, "peering") || strings.Contains(low, "stale") ||
-			strings.Contains(low, "down") || strings.Contains(low, "degraded") ||
-			strings.Contains(low, "recovering") || strings.Contains(low, "backfilling") {
-			if strings.HasPrefix(low, "health:") || strings.HasPrefix(low, "health_") ||
-				strings.HasPrefix(low, "mon:") || strings.HasPrefix(low, "osd:") ||
-				strings.HasPrefix(low, "mds:") || strings.HasPrefix(low, "mgr:") ||
-				strings.HasPrefix(low, "rgw:") || strings.HasPrefix(low, "io:") ||
-				strings.HasPrefix(low, "data:") || strings.HasPrefix(low, "pools:") ||
-				strings.HasPrefix(low, "objects:") {
-				continue
-			}
+		if strings.HasPrefix(low, "pgs:") || (len(low) > 0 && low[0] >= '0' && low[0] <= '9') {
 			pgLine := strings.TrimSpace(strings.TrimPrefix(low, "pgs:"))
 			for _, m := range rePGState.FindAllStringSubmatch(pgLine, -1) {
 				if len(m) != 3 {
@@ -207,6 +228,9 @@ func EvaluateClusterWithOSDStop(st ClusterStatus, host model.HostInfo, localHasM
 
 	// 2. Combined local OSD `ok-to-stop` check (CEPH-005 blocker / CEPH-006 uncertainty)
 	// Always evaluated independently of `noout` — setting `noout` NEVER proves data availability!
+	if len(osdStop.LocalOSDs) == 0 && osdStop.UncertainKind != "" {
+		findings = append(findings, incompleteStatus(osdStop.Message))
+	}
 	if len(osdStop.LocalOSDs) > 0 {
 		osdList := strings.Join(osdStop.LocalOSDs, ",")
 		if osdStop.ExplicitDeny {
@@ -237,7 +261,7 @@ func EvaluateClusterWithOSDStop(st ClusterStatus, host model.HostInfo, localHasM
 	}
 
 	// 3. Ceph MON Quorum Prediction (CEPH-003) — evaluated independently from Corosync quorum and OSD ok-to-stop!
-	if st.MonTotal > 1 && st.MonInQuorum > 0 {
+	if st.MonTotal > 0 && st.MonInQuorum > 0 {
 		monQuorumNeeded := (st.MonTotal / 2) + 1
 		if st.MonInQuorum < monQuorumNeeded {
 			findings = append(findings, model.Finding{
@@ -297,7 +321,7 @@ func EvaluateClusterWithOSDStop(st ClusterStatus, host model.HostInfo, localHasM
 	// 5. Maintenance Context: Missing `noout` flag (PVE-006 on Proxmox / CEPH-002 on standalone Ceph)
 	// Treated strictly as maintenance/rebalance context: absence alone does NOT prove downtime,
 	// and presence alone does NOT prove storage availability.
-	if !st.NooutSet {
+	if !st.NooutSet && !st.NooutUnknown {
 		findings = append(findings, model.Finding{
 			ID:          nooutID,
 			Category:    model.CategoryVirt,
@@ -324,7 +348,10 @@ type cephOSDTree struct {
 // assessLocalOSDStop maps this host to its complete local OSD set and executes ONE bounded,
 // read-only `ceph osd ok-to-stop <id1> <id2> ...` query covering all local OSDs simultaneously.
 func assessLocalOSDStop(env sys.Env, host model.HostInfo) OSDStopAssessment {
-	localOSDs := discoverLocalOSDs(env, host)
+	localOSDs, known := discoverLocalOSDs(env, host)
+	if !known {
+		return OSDStopAssessment{UncertainKind: "discovery", Message: "Could not determine local OSDs from the CRUSH tree or local directories"}
+	}
 	if len(localOSDs) == 0 {
 		return OSDStopAssessment{}
 	}
@@ -388,7 +415,8 @@ func assessLocalOSDStop(env sys.Env, host model.HostInfo) OSDStopAssessment {
 	}
 }
 
-func discoverLocalOSDs(env sys.Env, host model.HostInfo) []string {
+func discoverLocalOSDs(env sys.Env, host model.HostInfo) ([]string, bool) {
+	mapped := false
 	seen := make(map[int]bool)
 	shortHost := strings.SplitN(strings.ToLower(host.Hostname), ".", 2)[0]
 
@@ -402,10 +430,12 @@ func discoverLocalOSDs(env sys.Env, host model.HostInfo) []string {
 					if n.Type == "host" {
 						nodeShort := strings.SplitN(strings.ToLower(n.Name), ".", 2)[0]
 						if nodeShort == shortHost {
+							mapped = n.Children != nil
 							for _, cid := range n.Children {
-								if cid >= 0 {
-									seen[cid] = true
+								if cid < 0 {
+									return nil, false
 								}
+								seen[cid] = true
 							}
 						}
 					}
@@ -428,7 +458,7 @@ func discoverLocalOSDs(env sys.Env, host model.HostInfo) []string {
 	}
 
 	if len(seen) == 0 {
-		return nil
+		return nil, mapped
 	}
 	var ids []int
 	for id := range seen {
@@ -439,7 +469,7 @@ func discoverLocalOSDs(env sys.Env, host model.HostInfo) []string {
 	for _, id := range ids {
 		out = append(out, strconv.Itoa(id))
 	}
-	return out
+	return out, true
 }
 
 func classifyCephFailure(cmd string, res1, res2 sys.CmdResult) string {
