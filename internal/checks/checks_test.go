@@ -256,3 +256,24 @@ func TestSVC001WaitingAptCheckReportsProcessWithoutClaimingUpgrade(t *testing.T)
 	}
 	t.Fatal("missing SVC-001 for a waiting apt-get process")
 }
+
+func TestSVC001OnlyExcludesConfirmedZombies(t *testing.T) {
+	env := sys.NewMockEnv()
+	env.Dirs["/proc"] = []string{"4412"}
+	env.Files["/proc/4412/comm"] = "apt-get\n"
+	for _, tc := range []struct {
+		status string
+		want   bool
+	}{
+		{"Name:\tapt-get\nState:\tZ (zombie)\n", false},
+		{"Name:\tapt-get\nState:\tS (sleeping)\n", true},
+		{"State:\tZZ\n", true},
+		{"Name:\tZ\n", true},
+	} {
+		env.Files["/proc/4412/status"] = tc.status
+		findings, _ := CheckSystemdAndLocks(env, model.HostInfo{OSID: "debian", DistroFamily: "debian"})
+		if hasFindingID(findings, "SVC-001") != tc.want {
+			t.Errorf("unexpected package activity for %q: %+v", tc.status, findings)
+		}
+	}
+}

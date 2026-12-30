@@ -290,6 +290,16 @@ func ParseLiveIPv4Addrs(out string) map[string]bool {
 	return ips
 }
 
+func isZombie(status []byte) bool {
+	for _, line := range strings.Split(string(status), "\n") {
+		if state, ok := strings.CutPrefix(line, "State:"); ok {
+			fields := strings.Fields(state)
+			return len(fields) > 0 && fields[0] == "Z"
+		}
+	}
+	return false
+}
+
 // FindProcessesByComm scans /proc/<pid>/comm for matching process names. The boolean reports whether the inventory was readable.
 func FindProcessesByComm(env sys.Env, targets []string) ([]string, bool) {
 	targetSet := make(map[string]bool, len(targets))
@@ -319,6 +329,11 @@ func FindProcessesByComm(env sys.Env, targets []string) ([]string, bool) {
 		readable = true
 		comm := strings.TrimSpace(string(commBytes))
 		if targetSet[comm] {
+			// A zombie retains its name until reaped, but has already closed its
+			// files. Keep the match if the kernel state cannot be confirmed.
+			if status, err := env.ReadFile(filepath.Join("/proc", entry, "status")); err == nil && isZombie(status) {
+				continue
+			}
 			// On Debian/Ubuntu, unattended-upgrades.service keeps a permanent idle daemon
 			// running: `/usr/share/unattended-upgrades/unattended-upgrade-shutdown --wait-for-signal`.
 			// Its 15-byte /proc/<pid>/comm truncates to "unattended-upgr", matching active
