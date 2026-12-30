@@ -399,33 +399,36 @@ func TestSVC009StoppedButEnabledPersistentDaemons(t *testing.T) {
 		}, "\n") + "\n",
 	}
 	// Genuine manually stopped persistent daemons -> MUST trigger SVC-009
-	env.Commands["systemctl show -p Type -p ActiveState -p TriggeredBy -p ConditionResult -p LoadState nginx.service"] = sys.CmdResult{
+	env.Commands["systemctl show --all -p Type -p ActiveState -p TriggeredBy -p ConditionResult -p LoadState nginx.service"] = sys.CmdResult{
 		ExitCode: 0,
 		Stdout:   "Type=forking\nActiveState=inactive\nTriggeredBy=\nConditionResult=yes\nLoadState=loaded\n",
 	}
-	env.Commands["systemctl show -p Type -p ActiveState -p TriggeredBy -p ConditionResult -p LoadState custom-worker.service"] = sys.CmdResult{
+	env.Commands["systemctl show --all -p Type -p ActiveState -p TriggeredBy -p ConditionResult -p LoadState custom-worker.service"] = sys.CmdResult{
 		ExitCode: 0,
 		Stdout:   "Type=simple\nActiveState=inactive\nTriggeredBy=\nConditionResult=yes\nLoadState=loaded\n",
 	}
 	// False-positive guards -> MUST NOT trigger SVC-009
-	env.Commands["systemctl show -p Type -p ActiveState -p TriggeredBy -p ConditionResult -p LoadState custom-oneshot.service"] = sys.CmdResult{
+	env.Commands["systemctl show --all -p Type -p ActiveState -p TriggeredBy -p ConditionResult -p LoadState custom-oneshot.service"] = sys.CmdResult{
 		ExitCode: 0,
 		Stdout:   "Type=oneshot\nActiveState=inactive\nTriggeredBy=\nConditionResult=yes\nLoadState=loaded\n",
 	}
-	env.Commands["systemctl show -p Type -p ActiveState -p TriggeredBy -p ConditionResult -p LoadState postgresql.service"] = sys.CmdResult{
+	env.Commands["systemctl show --all -p Type -p ActiveState -p TriggeredBy -p ConditionResult -p LoadState postgresql.service"] = sys.CmdResult{
 		ExitCode: 0,
 		Stdout:   "Type=oneshot\nActiveState=active\nTriggeredBy=\nConditionResult=yes\nLoadState=loaded\n",
 	}
-	env.Commands["systemctl show -p Type -p ActiveState -p TriggeredBy -p ConditionResult -p LoadState docker.service"] = sys.CmdResult{
+	env.Commands["systemctl show --all -p Type -p ActiveState -p TriggeredBy -p ConditionResult -p LoadState docker.service"] = sys.CmdResult{
 		ExitCode: 0,
 		Stdout:   "Type=notify\nActiveState=inactive\nTriggeredBy=docker.socket\nConditionResult=yes\nLoadState=loaded\n",
 	}
-	env.Commands["systemctl show -p Type -p ActiveState -p TriggeredBy -p ConditionResult -p LoadState redis-server.service"] = sys.CmdResult{
+	env.Commands["systemctl show --all -p Type -p ActiveState -p TriggeredBy -p ConditionResult -p LoadState redis-server.service"] = sys.CmdResult{
 		ExitCode: 0,
 		Stdout:   "Type=notify\nActiveState=inactive\nTriggeredBy=\nConditionResult=no\nLoadState=loaded\n",
 	}
 
-	findings, _ := CheckSystemdAndLocks(env, model.HostInfo{OSID: "debian", DistroFamily: "debian", IsRoot: true})
+	findings, skipped := CheckSystemdAndLocks(env, model.HostInfo{OSID: "debian", DistroFamily: "debian", IsRoot: true})
+	if len(skipped) != 0 {
+		t.Fatalf("unexpected skipped checks: %+v", skipped)
+	}
 	var svc009 *model.Finding
 	for i := range findings {
 		if findings[i].ID == "SVC-009" {
@@ -448,5 +451,32 @@ func TestSVC009StoppedButEnabledPersistentDaemons(t *testing.T) {
 	summary := ComputeSummaryWithSkips([]model.Finding{*svc009}, nil)
 	if summary.Verdict != model.VerdictCaution || summary.RiskScore != 10 {
 		t.Fatalf("expected CAUTION with score 10 for SVC-009 only, got verdict=%s score=%d", summary.Verdict, summary.RiskScore)
+	}
+}
+
+func TestSVC009IncompleteInspectionCannotPass(t *testing.T) {
+	for name, result := range map[string]sys.CmdResult{
+		"failed":                      {ExitCode: 1},
+		"empty":                       {},
+		"missing type":                {Stdout: "ActiveState=inactive\nTriggeredBy=\nConditionResult=yes\nLoadState=loaded\n"},
+		"missing trigger information": {Stdout: "Type=simple\nActiveState=inactive\nConditionResult=yes\nLoadState=loaded\n"},
+		"unit no longer loaded":       {Stdout: "Type=simple\nActiveState=inactive\nTriggeredBy=\nConditionResult=yes\nLoadState=not-found\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := sys.NewMockEnv()
+			env.Binaries["systemctl"] = "/usr/bin/systemctl"
+			env.Commands["systemctl --failed --no-legend --plain --no-pager"] = sys.CmdResult{}
+			env.Commands["systemctl list-units --type=service --state=running --no-legend --plain --no-pager"] = sys.CmdResult{}
+			env.Commands["systemctl list-unit-files --type=service --no-legend --plain --no-pager"] = sys.CmdResult{Stdout: "nginx.service enabled\n"}
+			env.Commands["systemctl show --property=NeedDaemonReload --value --type=service --state=running"] = sys.CmdResult{Stdout: "no\n"}
+			env.Commands["systemctl show --all -p Type -p ActiveState -p TriggeredBy -p ConditionResult -p LoadState nginx.service"] = result
+			findings, skipped := CheckSystemdAndLocks(env, model.HostInfo{OSID: "debian", DistroFamily: "debian", IsRoot: true})
+			if len(findings) != 0 || len(skipped) != 1 || !strings.Contains(skipped[0].Reason, "nginx.service") {
+				t.Fatalf("expected only a skipped nginx inspection, got findings=%+v skipped=%+v", findings, skipped)
+			}
+			if s := ComputeSummaryWithSkips(findings, skipped); s.Verdict != model.VerdictCaution {
+				t.Fatalf("expected CAUTION, got %+v", s)
+			}
+		})
 	}
 }

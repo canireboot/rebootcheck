@@ -124,7 +124,7 @@ func CheckSystemdAndLocks(env sys.Env, host model.HostInfo, extraServiceFindings
 	}
 
 	// SVC-004 (running but disabled), SVC-006 (competing web servers enabled),
-	// and SVC-009 (stopped persistent daemons that remain enabled and will auto-start on boot)
+	// and SVC-009 (stopped persistent daemons that remain enabled and may start on boot)
 	activeRes := env.RunCmd(4*time.Second, "systemctl", "list-units", "--type=service", "--state=running", "--no-legend", "--plain", "--no-pager")
 	unitFilesRes := env.RunCmd(4*time.Second, "systemctl", "list-unit-files", "--type=service", "--no-legend", "--plain", "--no-pager")
 	if activeRes.ExitCode != 0 || unitFilesRes.ExitCode != 0 {
@@ -203,8 +203,8 @@ func CheckSystemdAndLocks(env sys.Env, host model.HostInfo, extraServiceFindings
 			})
 		}
 
-		// SVC-009: Manually stopped persistent daemons that remain enabled and will auto-start on boot
-		var enabledStopped []string
+		// SVC-009: Inactive persistent daemons that remain enabled and may start on boot
+		var enabledStopped, unverified []string
 		for unit, st := range unitState {
 			if st != "enabled" || runningSet[unit] || failedSet[unit] {
 				continue
@@ -215,9 +215,19 @@ func CheckSystemdAndLocks(env sys.Env, host model.HostInfo, extraServiceFindings
 			if !isCandidatePersistentDaemon(env, unit) {
 				continue
 			}
-			if isPersistentStoppedUnit(env, unit) {
+			stopped, err := isPersistentStoppedUnit(env, unit)
+			if err != nil {
+				unverified = append(unverified, fmt.Sprintf("%s (%v)", unit, err))
+			} else if stopped {
 				enabledStopped = append(enabledStopped, fmt.Sprintf("%s (enabled, inactive)", unit))
 			}
+		}
+		if len(unverified) > 0 {
+			sort.Strings(unverified)
+			skipped = append(skipped, model.SkippedItem{
+				CheckID: "services.systemd.persistence",
+				Reason:  "Could not verify enabled services via systemctl show: " + strings.Join(unverified, ", "),
+			})
 		}
 		if len(enabledStopped) > 0 {
 			sort.Strings(enabledStopped)
@@ -229,10 +239,10 @@ func CheckSystemdAndLocks(env sys.Env, host model.HostInfo, extraServiceFindings
 				ID:          "SVC-009",
 				Category:    model.CategoryServices,
 				Severity:    model.SeverityWarn,
-				Title:       fmt.Sprintf("%d stopped service(s) are still enabled and will auto-start after reboot", len(enabledStopped)),
-				Detail:      "Manually stopped services that remain enabled in systemd will unexpectedly start back up after reboot, potentially reclaiming ports or resuming paused workloads.",
+				Title:       fmt.Sprintf("%d stopped service(s) are still enabled and may start after reboot", len(enabledStopped)),
+				Detail:      "Inactive services that remain enabled in systemd may start after reboot, potentially reclaiming ports or resuming paused workloads.",
 				Evidence:    strings.Join(preview, ", "),
-				Remediation: "If these services should stay stopped across reboots, disable or mask them (`sudo systemctl disable <service>` or `sudo systemctl mask <service>`).",
+				Remediation: "Review the unit and its dependencies with `systemctl cat <service>` and `systemctl list-dependencies --reverse <service>` before changing its boot policy.",
 			})
 		}
 	}
@@ -438,11 +448,11 @@ func isCandidatePersistentDaemon(env sys.Env, unit string) bool {
 // genuinely a long-running daemon currently in ActiveState=inactive, excluding
 // oneshot/dbus units, active(exited) umbrellas (e.g. Debian postgresql.service),
 // socket/timer-triggered units, and units skipped by Condition*= directives.
-func isPersistentStoppedUnit(env sys.Env, unit string) bool {
+func isPersistentStoppedUnit(env sys.Env, unit string) (bool, error) {
 	res := env.RunCmd(
 		2*time.Second,
 		"systemctl",
-		"show",
+		"show", "--all", // Include empty TriggeredBy so omitted properties are detectable.
 		"-p", "Type",
 		"-p", "ActiveState",
 		"-p", "TriggeredBy",
@@ -450,8 +460,8 @@ func isPersistentStoppedUnit(env sys.Env, unit string) bool {
 		"-p", "LoadState",
 		unit,
 	)
-	if res.ExitCode != 0 || strings.TrimSpace(res.Stdout) == "" {
-		return false
+	if res.ExitCode != 0 {
+		return false, fmt.Errorf("exit %d", res.ExitCode)
 	}
 	props := make(map[string]string)
 	for _, line := range strings.Split(res.Stdout, "\n") {
@@ -460,21 +470,14 @@ func isPersistentStoppedUnit(env sys.Env, unit string) bool {
 			props[k] = strings.TrimSpace(v)
 		}
 	}
-	if props["LoadState"] != "" && props["LoadState"] != "loaded" {
-		return false
+	if props["LoadState"] != "loaded" {
+		return false, fmt.Errorf("unexpected LoadState %q", props["LoadState"])
 	}
-	if props["ActiveState"] != "inactive" {
-		return false
+	_, hasTriggers := props["TriggeredBy"]
+	if !hasTriggers || props["ActiveState"] == "" || props["Type"] == "" ||
+		(props["ConditionResult"] != "yes" && props["ConditionResult"] != "no") {
+		return false, fmt.Errorf("incomplete service properties")
 	}
-	if props["TriggeredBy"] != "" {
-		return false
-	}
-	if props["ConditionResult"] == "no" {
-		return false
-	}
-	switch props["Type"] {
-	case "oneshot", "dbus":
-		return false
-	}
-	return true
+	return props["ActiveState"] == "inactive" && props["TriggeredBy"] == "" &&
+		props["ConditionResult"] == "yes" && props["Type"] != "oneshot" && props["Type"] != "dbus", nil
 }
