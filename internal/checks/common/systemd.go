@@ -50,8 +50,8 @@ func CheckSystemdAndLocks(env sys.Env, host model.HostInfo, extraServiceFindings
 			ID:          "SVC-001",
 			Category:    model.CategoryServices,
 			Severity:    model.SeverityCritical,
-			Title:       "Package manager upgrade is actively running",
-			Detail:      "Rebooting mid-upgrade interrupts post-install scripts, initramfs generation, or package database updates and can break the OS.",
+			Title:       "Package manager process detected",
+			Detail:      "The process may be waiting or checking packages. If an update is in progress, rebooting can interrupt package configuration or initramfs generation.",
 			Evidence:    "Running processes: " + strings.Join(activePkgMgrs, ", "),
 			Remediation: "Wait for package operations to complete before rebooting.",
 		})

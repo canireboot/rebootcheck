@@ -74,7 +74,7 @@ func AllChecks() []Check {
 			ID:          "services.systemd",
 			Name:        "Systemd Persistence Drift & Failed Units",
 			Category:    model.CategoryServices,
-			Description: "Finds failed units, running services not enabled on boot, pending daemon-reload, broken service configs, and active package manager locks.",
+			Description: "Finds failed units, running services not enabled on boot, pending daemon-reload, broken service configs, and package manager processes or lock files.",
 			Run:         CheckSystemdAndLocks,
 		},
 		{
