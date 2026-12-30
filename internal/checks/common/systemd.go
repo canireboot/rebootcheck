@@ -140,14 +140,18 @@ func CheckSystemdAndLocks(env sys.Env, host model.HostInfo, extraServiceFindings
 			Reason:  "systemd unit persistence inspection incomplete (" + strings.Join(parts, ", ") + ")",
 		})
 	} else {
+		invalidUnit := false
 		unitState := make(map[string]string)
 		for _, line := range strings.Split(unitFilesRes.Stdout, "\n") {
 			fields := strings.Fields(line)
-			if len(fields) >= 2 {
+			if len(fields) >= 2 && strings.HasSuffix(fields[0], ".service") {
 				unitState[fields[0]] = fields[1]
+			} else if len(fields) > 0 {
+				invalidUnit = true
 			}
 		}
 		runningSet := make(map[string]bool)
+		var running []string
 		var disabledRunning []string
 		for _, line := range strings.Split(activeRes.Stdout, "\n") {
 			fields := strings.Fields(line)
@@ -155,8 +159,13 @@ func CheckSystemdAndLocks(env sys.Env, host model.HostInfo, extraServiceFindings
 				continue
 			}
 			unit := fields[0]
+			if !strings.HasSuffix(unit, ".service") || runningSet[unit] {
+				invalidUnit = true
+				continue
+			}
 			runningSet[unit] = true
-			if !strings.HasSuffix(unit, ".service") || strings.Contains(unit, "@") {
+			running = append(running, unit)
+			if strings.Contains(unit, "@") {
 				continue
 			}
 			st, ok := unitState[unit]
@@ -167,6 +176,9 @@ func CheckSystemdAndLocks(env sys.Env, host model.HostInfo, extraServiceFindings
 					disabledRunning = append(disabledRunning, fmt.Sprintf("%s (%s)", unit, st))
 				}
 			}
+		}
+		if invalidUnit || len(unitState) == 0 {
+			skipped = append(skipped, model.SkippedItem{CheckID: "services.systemd.units", Reason: "Unrecognized or missing systemd service inventory"})
 		}
 		if len(disabledRunning) > 0 {
 			preview := disabledRunning
@@ -245,20 +257,38 @@ func CheckSystemdAndLocks(env sys.Env, host model.HostInfo, extraServiceFindings
 				Remediation: "Review the unit and its dependencies with `systemctl cat <service>` and `systemctl list-dependencies --reverse <service>` before changing its boot policy.",
 			})
 		}
-	}
-
-	// SVC-005: Units needing daemon-reload
-	reloadRes := env.RunCmd(2*time.Second, "systemctl", "show", "--property=NeedDaemonReload", "--value", "--type=service", "--state=running")
-	if reloadRes.ExitCode == 0 && strings.Contains(reloadRes.Stdout, "yes") {
-		findings = append(findings, model.Finding{
-			ID:          "SVC-005",
-			Category:    model.CategoryServices,
-			Severity:    model.SeverityWarn,
-			Title:       "Modified systemd unit files on disk have not been reloaded",
-			Detail:      "One or more unit files changed on disk since systemd last loaded them; untested unit changes will take effect on reboot.",
-			Evidence:    "NeedDaemonReload=yes reported by systemd",
-			Remediation: "Run `sudo systemctl daemon-reload` and verify modified unit files with `systemd-analyze verify`.",
-		})
+		// Without unit arguments systemctl show queries the manager, not the
+		// running services. Require exactly one property per requested unit.
+		if len(running) > 0 {
+			args := append([]string{"show", "--property=NeedDaemonReload", "--value", "--"}, running...)
+			reloadRes := env.RunCmd(4*time.Second, "systemctl", args...)
+			values := strings.Fields(reloadRes.Stdout)
+			reloadKnown := reloadRes.ExitCode == 0 && len(values) == len(running)
+			needsReload := false
+			for _, value := range values {
+				switch value {
+				case "yes":
+					needsReload = true
+				case "no":
+				default:
+					reloadKnown = false
+				}
+			}
+			if !reloadKnown {
+				skipped = append(skipped, model.SkippedItem{CheckID: "services.systemd.reload", Reason: "Could not determine NeedDaemonReload for every running service"})
+			}
+			if needsReload && reloadRes.ExitCode == 0 {
+				findings = append(findings, model.Finding{
+					ID:          "SVC-005",
+					Category:    model.CategoryServices,
+					Severity:    model.SeverityWarn,
+					Title:       "Modified systemd unit files on disk have not been reloaded",
+					Detail:      "One or more unit files changed on disk since systemd last loaded them; untested unit changes will take effect on reboot.",
+					Evidence:    "NeedDaemonReload=yes reported by systemd",
+					Remediation: "Run `sudo systemctl daemon-reload` and verify modified unit files with `systemd-analyze verify`.",
+				})
+			}
+		}
 	}
 
 	if len(findings) == 0 && len(skipped) == 0 {

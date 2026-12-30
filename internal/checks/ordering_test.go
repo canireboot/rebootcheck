@@ -118,7 +118,7 @@ func TestVeteranPersistenceAndBootArtifactChecks(t *testing.T) {
 	env.Commands["systemctl --failed --no-legend --plain --no-pager"] = sys.CmdResult{ExitCode: 0, Stdout: ""}
 	env.Commands["systemctl list-units --type=service --state=running --no-legend --plain --no-pager"] = sys.CmdResult{ExitCode: 0, Stdout: "nginx.service loaded active running\n"}
 	env.Commands["systemctl list-unit-files --type=service --no-legend --plain --no-pager"] = sys.CmdResult{ExitCode: 0, Stdout: "nginx.service enabled enabled\napache2.service enabled enabled\n"}
-	env.Commands["systemctl show --property=NeedDaemonReload --value --type=service --state=running"] = sys.CmdResult{ExitCode: 0, Stdout: "no\n"}
+	env.Commands["systemctl show --property=NeedDaemonReload --value -- nginx.service"] = sys.CmdResult{ExitCode: 0, Stdout: "no\n"}
 
 	svcFindings, _ := CheckSystemdAndLocks(env, model.HostInfo{IsRoot: true})
 	for _, want := range []string{"SVC-006", "SVC-007", "SVC-007B", "SVC-008"} {
@@ -321,7 +321,7 @@ func TestSVC004SkipsExternallyActivatedUnitsRegression(t *testing.T) {
 	env.Root = true
 	env.Binaries["systemctl"] = "/usr/bin/systemctl"
 	env.Commands["systemctl --failed --no-legend --plain --no-pager"] = sys.CmdResult{ExitCode: 0, Stdout: ""}
-	env.Commands["systemctl show --property=NeedDaemonReload --value --type=service --state=running"] = sys.CmdResult{ExitCode: 0, Stdout: "no\n"}
+	env.Commands["systemctl show --property=NeedDaemonReload --value -- gssproxy.service upower.service sshd.service"] = sys.CmdResult{ExitCode: 0, Stdout: "no\nno\nno\n"}
 	env.Commands["systemctl list-units --type=service --state=running --no-legend --plain --no-pager"] = sys.CmdResult{
 		ExitCode: 0,
 		Stdout:   "gssproxy.service loaded active running GSSAPI Proxy Daemon\nupower.service loaded active running Daemon for power management\nsshd.service loaded active running OpenSSH\n",
@@ -377,7 +377,7 @@ func TestSVC009StoppedButEnabledPersistentDaemons(t *testing.T) {
 		ExitCode: 0,
 		Stdout:   "haproxy.service loaded failed failed HAProxy\n",
 	}
-	env.Commands["systemctl show --property=NeedDaemonReload --value --type=service --state=running"] = sys.CmdResult{ExitCode: 0, Stdout: "no\n"}
+	env.Commands["systemctl show --property=NeedDaemonReload --value -- sshd.service"] = sys.CmdResult{ExitCode: 0, Stdout: "no\n"}
 	env.Commands["systemctl list-units --type=service --state=running --no-legend --plain --no-pager"] = sys.CmdResult{
 		ExitCode: 0,
 		Stdout:   "sshd.service loaded active running OpenSSH\n",
@@ -468,7 +468,6 @@ func TestSVC009IncompleteInspectionCannotPass(t *testing.T) {
 			env.Commands["systemctl --failed --no-legend --plain --no-pager"] = sys.CmdResult{}
 			env.Commands["systemctl list-units --type=service --state=running --no-legend --plain --no-pager"] = sys.CmdResult{}
 			env.Commands["systemctl list-unit-files --type=service --no-legend --plain --no-pager"] = sys.CmdResult{Stdout: "nginx.service enabled\n"}
-			env.Commands["systemctl show --property=NeedDaemonReload --value --type=service --state=running"] = sys.CmdResult{Stdout: "no\n"}
 			env.Commands["systemctl show --all -p Type -p ActiveState -p TriggeredBy -p ConditionResult -p LoadState nginx.service"] = result
 			findings, skipped := CheckSystemdAndLocks(env, model.HostInfo{OSID: "debian", DistroFamily: "debian", IsRoot: true})
 			if len(findings) != 0 || len(skipped) != 1 || !strings.Contains(skipped[0].Reason, "nginx.service") {
@@ -478,5 +477,27 @@ func TestSVC009IncompleteInspectionCannotPass(t *testing.T) {
 				t.Fatalf("expected CAUTION, got %+v", s)
 			}
 		})
+	}
+}
+
+func TestNetworkOnlineProvidersAndAliases(t *testing.T) {
+	for _, provider := range []string{"wicked.service", "network.service"} {
+		env := sys.NewMockEnv()
+		env.Binaries["systemctl"] = "systemctl"
+		env.Files["/etc/systemd/system/worker.service"] = "[Unit]\nWants=network-online.target\n"
+		env.Commands["systemctl is-enabled NetworkManager-wait-online.service"] = sys.CmdResult{ExitCode: 1, Stdout: "disabled"}
+		env.Commands["systemctl is-enabled "+provider] = sys.CmdResult{Stdout: "enabled"}
+		host := model.HostInfo{OSID: "opensuse"}
+		if f, _ := CheckBootOrdering(env, host); hasFindingID(f, "ORD-001B") {
+			t.Errorf("ignored %s", provider)
+		}
+		delete(env.Commands, "systemctl is-enabled "+provider)
+		if f, _ := CheckBootOrdering(env, host); !hasFindingID(f, "ORD-001B") {
+			t.Errorf("missed disabled providers")
+		}
+		env.Links["/etc/systemd/system/worker.service"] = "/usr/lib/systemd/system/worker.service"
+		if f, _ := CheckBootOrdering(env, host); hasFindingID(f, "ORD-001B") {
+			t.Error("alias treated as custom service")
+		}
 	}
 }

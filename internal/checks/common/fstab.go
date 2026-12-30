@@ -331,7 +331,7 @@ func isVolatileBlockDev(spec string) bool {
 func CheckActiveMounts(env sys.Env, host model.HostInfo) ([]model.Finding, []model.SkippedItem) {
 	mountEntries, _, err := ReadEffectiveMounts(env)
 	if err != nil {
-		return nil, []model.SkippedItem{{CheckID: "fs.mounts", Reason: "/proc/self/mountinfo and /proc/mounts not readable"}}
+		return nil, []model.SkippedItem{{CheckID: "fs.mounts", Reason: "/proc/self/mountinfo and /proc/mounts unreadable or invalid"}}
 	}
 
 	inv := ResolveDeviceAliases(env)
@@ -662,18 +662,18 @@ func evaluateConsumerMountRisks(
 // CheckDiskSpace verifies critical boot and system partitions have free blocks and inodes.
 func CheckDiskSpace(env sys.Env, _ model.HostInfo) ([]model.Finding, []model.SkippedItem) {
 	targets := []string{"/", "/boot", "/boot/efi", "/var"}
-	seen := make(map[string]bool)
+	var skipped []model.SkippedItem
 	var criticalSpace []string
 	var warnSpace []string
 	var criticalInodes []string
 
 	for _, p := range targets {
-		if !env.IsDir(p) || seen[p] {
+		if p != "/" && !env.IsDir(p) {
 			continue
 		}
-		seen[p] = true
 		st, err := env.Statfs(p)
-		if err != nil || st.TotalBytes == 0 {
+		if err != nil || st.TotalBytes == 0 || st.AvailBytes > st.TotalBytes || st.FreeInodes > st.TotalInodes {
+			skipped = append(skipped, model.SkippedItem{CheckID: "fs.space", Reason: "Cannot determine filesystem capacity for " + p})
 			continue
 		}
 		usedPct := float64(st.TotalBytes-st.AvailBytes) / float64(st.TotalBytes) * 100
@@ -725,15 +725,14 @@ func CheckDiskSpace(env sys.Env, _ model.HostInfo) ([]model.Finding, []model.Ski
 		})
 	}
 
-	if len(findings) == 0 {
+	if len(findings) == 0 && len(skipped) == 0 {
 		findings = append(findings, model.Finding{
 			ID:       "FS-012",
 			Category: model.CategoryFstab,
 			Severity: model.SeverityPass,
 			Title:    "Critical filesystems have healthy disk and inode headroom",
-			Detail:   "Checked /, /boot, /boot/efi, and /var.",
+			Detail:   "Checked root and available boot and variable-data filesystems.",
 		})
 	}
-
-	return findings, nil
+	return findings, skipped
 }

@@ -79,6 +79,7 @@ func CheckStorageHealth(env sys.Env, host model.HostInfo) ([]model.Finding, []mo
 				Reason:  reason,
 			})
 		} else if res.ExitCode == 0 && !strings.Contains(combined, "no pools available") {
+			var pools, states int
 			var badPools []string
 			var activeOps []string
 			var curPool string
@@ -87,9 +88,15 @@ func CheckStorageHealth(env sys.Env, host model.HostInfo) ([]model.Finding, []mo
 				trimmed := strings.TrimSpace(line)
 				if strings.HasPrefix(trimmed, "pool:") {
 					curPool = strings.TrimSpace(strings.TrimPrefix(trimmed, "pool:"))
+					if curPool != "" {
+						pools++
+					}
 				}
 				if strings.HasPrefix(trimmed, "state:") {
 					state := strings.TrimSpace(strings.TrimPrefix(trimmed, "state:"))
+					if state != "" && curPool != "" {
+						states++
+					}
 					if state != "ONLINE" {
 						badPools = append(badPools, fmt.Sprintf("%s=%s", curPool, state))
 					}
@@ -102,6 +109,9 @@ func CheckStorageHealth(env sys.Env, host model.HostInfo) ([]model.Finding, []mo
 				}
 			}
 
+			if pools == 0 || states != pools {
+				skipped = append(skipped, model.SkippedItem{CheckID: "storage.zfs", Reason: "Incomplete or unrecognized zpool status output"})
+			}
 			if len(badPools) > 0 {
 				zfsDetail := "A DEGRADED, FAULTED, or UNAVAIL ZFS pool may fail to import on boot, especially if it hosts rootfs or critical data volumes."
 				if host.IsProxmox {

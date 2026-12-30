@@ -109,7 +109,7 @@ func newHealthyLinuxEnv(osID, prettyName, kernel string) *sys.MockEnv {
 		ExitCode: 0,
 		Stdout:   sshUnit + " enabled enabled\n",
 	}
-	env.Commands["systemctl show --property=NeedDaemonReload --value --type=service --state=running"] = sys.CmdResult{
+	env.Commands["systemctl show --property=NeedDaemonReload --value -- "+sshUnit] = sys.CmdResult{
 		ExitCode: 0,
 		Stdout:   "no\n",
 	}

@@ -181,9 +181,9 @@ func TestCheckSystemdAndActivePackageManager(t *testing.T) {
 		ExitCode: 0,
 		Stdout:   "nginx.service disabled enabled\n",
 	}
-	env.Commands["systemctl show --property=NeedDaemonReload --value --type=service --state=running"] = sys.CmdResult{
+	env.Commands["systemctl show --property=NeedDaemonReload --value -- nginx.service"] = sys.CmdResult{
 		ExitCode: 0,
-		Stdout:   "no\nyes\n",
+		Stdout:   "yes\n",
 	}
 
 	findings, _ := CheckSystemdAndLocks(env, model.HostInfo{})
