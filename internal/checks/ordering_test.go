@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -363,5 +364,89 @@ func TestSVC004SkipsExternallyActivatedUnitsRegression(t *testing.T) {
 	findings2, _ := CheckSystemdAndLocks(env, model.HostInfo{OSID: "fedora", DistroFamily: "rhel", IsRoot: true})
 	if !hasFindingID(findings2, "SVC-004") {
 		t.Fatalf("expected SVC-004 for manually-started disabled nginx.service, got %+v", findings2)
+	}
+}
+
+func TestSVC009StoppedButEnabledPersistentDaemons(t *testing.T) {
+	env := sys.NewMockEnv()
+	env.Root = true
+	env.Binaries["systemctl"] = "/usr/bin/systemctl"
+	env.Files["/etc/systemd/system/custom-worker.service"] = "[Unit]\nDescription=Worker\n[Service]\nType=simple\nExecStart=/usr/local/bin/worker\n[Install]\nWantedBy=multi-user.target\n"
+	env.Files["/etc/systemd/system/custom-oneshot.service"] = "[Unit]\nDescription=Init\n[Service]\nType=oneshot\nExecStart=/bin/true\n[Install]\nWantedBy=multi-user.target\n"
+	env.Commands["systemctl --failed --no-legend --plain --no-pager"] = sys.CmdResult{
+		ExitCode: 0,
+		Stdout:   "haproxy.service loaded failed failed HAProxy\n",
+	}
+	env.Commands["systemctl show --property=NeedDaemonReload --value --type=service --state=running"] = sys.CmdResult{ExitCode: 0, Stdout: "no\n"}
+	env.Commands["systemctl list-units --type=service --state=running --no-legend --plain --no-pager"] = sys.CmdResult{
+		ExitCode: 0,
+		Stdout:   "sshd.service loaded active running OpenSSH\n",
+	}
+	env.Commands["systemctl list-unit-files --type=service --no-legend --plain --no-pager"] = sys.CmdResult{
+		ExitCode: 0,
+		Stdout: strings.Join([]string{
+			"sshd.service enabled",
+			"nginx.service enabled",
+			"custom-worker.service enabled",
+			"custom-oneshot.service enabled",
+			"postgresql.service enabled",
+			"docker.service enabled",
+			"redis-server.service enabled",
+			"haproxy.service enabled",
+			"cloud-init.service enabled",
+			"google-startup-scripts.service enabled",
+			"systemd-networkd-wait-online.service enabled",
+		}, "\n") + "\n",
+	}
+	// Genuine manually stopped persistent daemons -> MUST trigger SVC-009
+	env.Commands["systemctl show -p Type -p ActiveState -p TriggeredBy -p ConditionResult -p LoadState nginx.service"] = sys.CmdResult{
+		ExitCode: 0,
+		Stdout:   "Type=forking\nActiveState=inactive\nTriggeredBy=\nConditionResult=yes\nLoadState=loaded\n",
+	}
+	env.Commands["systemctl show -p Type -p ActiveState -p TriggeredBy -p ConditionResult -p LoadState custom-worker.service"] = sys.CmdResult{
+		ExitCode: 0,
+		Stdout:   "Type=simple\nActiveState=inactive\nTriggeredBy=\nConditionResult=yes\nLoadState=loaded\n",
+	}
+	// False-positive guards -> MUST NOT trigger SVC-009
+	env.Commands["systemctl show -p Type -p ActiveState -p TriggeredBy -p ConditionResult -p LoadState custom-oneshot.service"] = sys.CmdResult{
+		ExitCode: 0,
+		Stdout:   "Type=oneshot\nActiveState=inactive\nTriggeredBy=\nConditionResult=yes\nLoadState=loaded\n",
+	}
+	env.Commands["systemctl show -p Type -p ActiveState -p TriggeredBy -p ConditionResult -p LoadState postgresql.service"] = sys.CmdResult{
+		ExitCode: 0,
+		Stdout:   "Type=oneshot\nActiveState=active\nTriggeredBy=\nConditionResult=yes\nLoadState=loaded\n",
+	}
+	env.Commands["systemctl show -p Type -p ActiveState -p TriggeredBy -p ConditionResult -p LoadState docker.service"] = sys.CmdResult{
+		ExitCode: 0,
+		Stdout:   "Type=notify\nActiveState=inactive\nTriggeredBy=docker.socket\nConditionResult=yes\nLoadState=loaded\n",
+	}
+	env.Commands["systemctl show -p Type -p ActiveState -p TriggeredBy -p ConditionResult -p LoadState redis-server.service"] = sys.CmdResult{
+		ExitCode: 0,
+		Stdout:   "Type=notify\nActiveState=inactive\nTriggeredBy=\nConditionResult=no\nLoadState=loaded\n",
+	}
+
+	findings, _ := CheckSystemdAndLocks(env, model.HostInfo{OSID: "debian", DistroFamily: "debian", IsRoot: true})
+	var svc009 *model.Finding
+	for i := range findings {
+		if findings[i].ID == "SVC-009" {
+			svc009 = &findings[i]
+			break
+		}
+	}
+	if svc009 == nil {
+		t.Fatalf("expected SVC-009 for stopped-but-enabled nginx.service and custom-worker.service, got %+v", findings)
+	}
+	if svc009.Severity != model.SeverityWarn {
+		t.Fatalf("expected SVC-009 severity WARN, got %s", svc009.Severity)
+	}
+	wantEvidence := "custom-worker.service (enabled, inactive), nginx.service (enabled, inactive)"
+	if svc009.Evidence != wantEvidence {
+		t.Fatalf("unexpected SVC-009 evidence:\n got: %q\nwant: %q", svc009.Evidence, wantEvidence)
+	}
+
+	// Verify verdict is CAUTION (exit 1) when ONLY SVC-009 fires
+	summary := ComputeSummaryWithSkips([]model.Finding{*svc009}, nil)
+	if summary.Verdict != model.VerdictCaution || summary.RiskScore != 10 {
+		t.Fatalf("expected CAUTION with score 10 for SVC-009 only, got verdict=%s score=%d", summary.Verdict, summary.RiskScore)
 	}
 }

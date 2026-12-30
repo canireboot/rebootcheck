@@ -5,7 +5,7 @@ Catch broken `/etc/fstab` entries, missing initramfs images, degraded RAID/ZFS p
 
 > Read-only checks · Single Go binary (Go 1.24 stdlib, zero third-party Go modules) · No CLI telemetry · MIT Licensed
 
-[Official Website](https://canireboot.com/) · [Proxmox VE Checklist](https://canireboot.com/proxmox) · [All 112 Checks](https://canireboot.com/checks) · [Releases](https://github.com/canireboot/rebootcheck/releases)
+[Official Website](https://canireboot.com/) · [Proxmox VE Checklist](https://canireboot.com/proxmox) · [All 113 Checks](https://canireboot.com/checks) · [Releases](https://github.com/canireboot/rebootcheck/releases)
 
 ---
 
@@ -171,7 +171,7 @@ On pure Linux hosts, Proxmox checks stay silent. On Proxmox VE nodes, cluster an
 
 ---
 
-## What It Checks (11 Modules · 112 Rules)
+## What It Checks (11 Modules · 113 Rules)
 
 Browse the complete, searchable catalog with stable rule anchors and source links at [canireboot.com/checks](https://canireboot.com/checks).
 

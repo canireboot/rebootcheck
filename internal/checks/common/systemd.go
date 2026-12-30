@@ -3,6 +3,7 @@ package common
 import (
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -83,6 +84,7 @@ func CheckSystemdAndLocks(env sys.Env, host model.HostInfo, extraServiceFindings
 	}
 
 	// SVC-003: Failed systemd units
+	failedSet := make(map[string]bool)
 	failedRes := env.RunCmd(3*time.Second, "systemctl", "--failed", "--no-legend", "--plain", "--no-pager")
 	if failedRes.ExitCode != 0 {
 		reason := fmt.Sprintf("`systemctl --failed` returned exit %d", failedRes.ExitCode)
@@ -101,6 +103,7 @@ func CheckSystemdAndLocks(env sys.Env, host model.HostInfo, extraServiceFindings
 			fields := strings.Fields(line)
 			if len(fields) > 0 && strings.Contains(fields[0], ".") {
 				failedUnits = append(failedUnits, fields[0])
+				failedSet[fields[0]] = true
 			}
 		}
 		if len(failedUnits) > 0 {
@@ -120,7 +123,8 @@ func CheckSystemdAndLocks(env sys.Env, host model.HostInfo, extraServiceFindings
 		}
 	}
 
-	// SVC-004 (running but disabled) & SVC-006 (competing web servers enabled)
+	// SVC-004 (running but disabled), SVC-006 (competing web servers enabled),
+	// and SVC-009 (stopped persistent daemons that remain enabled and will auto-start on boot)
 	activeRes := env.RunCmd(4*time.Second, "systemctl", "list-units", "--type=service", "--state=running", "--no-legend", "--plain", "--no-pager")
 	unitFilesRes := env.RunCmd(4*time.Second, "systemctl", "list-unit-files", "--type=service", "--no-legend", "--plain", "--no-pager")
 	if activeRes.ExitCode != 0 || unitFilesRes.ExitCode != 0 {
@@ -143,6 +147,7 @@ func CheckSystemdAndLocks(env sys.Env, host model.HostInfo, extraServiceFindings
 				unitState[fields[0]] = fields[1]
 			}
 		}
+		runningSet := make(map[string]bool)
 		var disabledRunning []string
 		for _, line := range strings.Split(activeRes.Stdout, "\n") {
 			fields := strings.Fields(line)
@@ -150,6 +155,7 @@ func CheckSystemdAndLocks(env sys.Env, host model.HostInfo, extraServiceFindings
 				continue
 			}
 			unit := fields[0]
+			runningSet[unit] = true
 			if !strings.HasSuffix(unit, ".service") || strings.Contains(unit, "@") {
 				continue
 			}
@@ -194,6 +200,39 @@ func CheckSystemdAndLocks(env sys.Env, host model.HostInfo, extraServiceFindings
 				Detail:      "When two web servers are both enabled, one will grab port 80/443 first after reboot and cause the intended reverse proxy to fail with 'Address already in use'.",
 				Evidence:    "Both enabled: " + strings.Join(enabledWeb, ", "),
 				Remediation: "Disable the unused server (`sudo systemctl disable <unused-service>`) unless intentionally bound to distinct ports.",
+			})
+		}
+
+		// SVC-009: Manually stopped persistent daemons that remain enabled and will auto-start on boot
+		var enabledStopped []string
+		for unit, st := range unitState {
+			if st != "enabled" || runningSet[unit] || failedSet[unit] {
+				continue
+			}
+			if !strings.HasSuffix(unit, ".service") || strings.Contains(unit, "@") {
+				continue
+			}
+			if !isCandidatePersistentDaemon(env, unit) {
+				continue
+			}
+			if isPersistentStoppedUnit(env, unit) {
+				enabledStopped = append(enabledStopped, fmt.Sprintf("%s (enabled, inactive)", unit))
+			}
+		}
+		if len(enabledStopped) > 0 {
+			sort.Strings(enabledStopped)
+			preview := enabledStopped
+			if len(preview) > 8 {
+				preview = append(preview[:8], fmt.Sprintf("+%d more", len(enabledStopped)-8))
+			}
+			findings = append(findings, model.Finding{
+				ID:          "SVC-009",
+				Category:    model.CategoryServices,
+				Severity:    model.SeverityWarn,
+				Title:       fmt.Sprintf("%d stopped service(s) are still enabled and will auto-start after reboot", len(enabledStopped)),
+				Detail:      "Manually stopped services that remain enabled in systemd will unexpectedly start back up after reboot, potentially reclaiming ports or resuming paused workloads.",
+				Evidence:    strings.Join(preview, ", "),
+				Remediation: "If these services should stay stopped across reboots, disable or mask them (`sudo systemctl disable <service>` or `sudo systemctl mask <service>`).",
 			})
 		}
 	}
@@ -332,4 +371,110 @@ func isExternallyActivatedOnBoot(env sys.Env, unit string) bool {
 		}
 	}
 	return false
+}
+
+// knownPersistentDaemons lists long-running server/infrastructure daemons whose
+// enabled-but-inactive state is almost always an intentional manual `systemctl stop`
+// (or forgotten `disable`), avoiding cloud-init and OS boot-once noise.
+var knownPersistentDaemons = map[string]bool{
+	"nginx.service":          true,
+	"apache2.service":        true,
+	"httpd.service":          true,
+	"haproxy.service":        true,
+	"caddy.service":          true,
+	"traefik.service":        true,
+	"lighttpd.service":       true,
+	"docker.service":         true,
+	"containerd.service":     true,
+	"podman.service":         true,
+	"postgresql.service":     true,
+	"mariadb.service":        true,
+	"mysql.service":          true,
+	"mysqld.service":         true,
+	"redis.service":          true,
+	"redis-server.service":   true,
+	"valkey.service":         true,
+	"memcached.service":      true,
+	"mongod.service":         true,
+	"keepalived.service":     true,
+	"sshd.service":           true,
+	"ssh.service":            true,
+	"smbd.service":           true,
+	"nfs-server.service":     true,
+	"named.service":          true,
+	"bind9.service":          true,
+	"unbound.service":        true,
+	"postfix.service":        true,
+	"dovecot.service":        true,
+	"prometheus.service":     true,
+	"grafana-server.service": true,
+	"kubelet.service":        true,
+	"corosync.service":       true,
+	"pve-cluster.service":    true,
+}
+
+func isCandidatePersistentDaemon(env sys.Env, unit string) bool {
+	if knownPersistentDaemons[unit] {
+		return true
+	}
+	// Also inspect admin-authored custom units under /etc/systemd/system/*.service
+	// while excluding cloud-provider, systemd, and snapd plumbing units.
+	for _, prefix := range []string{"snap.", "systemd-", "cloud-", "google-", "amazon-", "waagent", "azure", "oracle-"} {
+		if strings.HasPrefix(unit, prefix) {
+			return false
+		}
+	}
+	customPath := filepath.Join("/etc/systemd/system", unit)
+	if !env.FileExists(customPath) {
+		return false
+	}
+	if target, err := env.Readlink(customPath); err == nil && target != "" {
+		return false
+	}
+	return true
+}
+
+// isPersistentStoppedUnit confirms via `systemctl show` that an enabled unit is
+// genuinely a long-running daemon currently in ActiveState=inactive, excluding
+// oneshot/dbus units, active(exited) umbrellas (e.g. Debian postgresql.service),
+// socket/timer-triggered units, and units skipped by Condition*= directives.
+func isPersistentStoppedUnit(env sys.Env, unit string) bool {
+	res := env.RunCmd(
+		2*time.Second,
+		"systemctl",
+		"show",
+		"-p", "Type",
+		"-p", "ActiveState",
+		"-p", "TriggeredBy",
+		"-p", "ConditionResult",
+		"-p", "LoadState",
+		unit,
+	)
+	if res.ExitCode != 0 || strings.TrimSpace(res.Stdout) == "" {
+		return false
+	}
+	props := make(map[string]string)
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if ok {
+			props[k] = strings.TrimSpace(v)
+		}
+	}
+	if props["LoadState"] != "" && props["LoadState"] != "loaded" {
+		return false
+	}
+	if props["ActiveState"] != "inactive" {
+		return false
+	}
+	if props["TriggeredBy"] != "" {
+		return false
+	}
+	if props["ConditionResult"] == "no" {
+		return false
+	}
+	switch props["Type"] {
+	case "oneshot", "dbus":
+		return false
+	}
+	return true
 }
