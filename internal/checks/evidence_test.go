@@ -92,3 +92,28 @@ func TestFailedHealthDoesNotMaskCephBlocker(t *testing.T) {
 		t.Fatalf("incorrect treatment of mixed evidence: %+v", r.Findings)
 	}
 }
+
+func TestUnobservedWorkloadAndVotes(t *testing.T) {
+	for name, change := range map[string]func(*sys.MockEnv){
+		"missing process inventory": func(e *sys.MockEnv) { e.Dirs["/proc"] = nil },
+		"missing dirty pages":       func(e *sys.MockEnv) { delete(e.Files, "/proc/meminfo") },
+		"invalid writeback":         func(e *sys.MockEnv) { e.Files["/proc/meminfo"] = "Dirty: 0 kB\nWriteback: ??? kB" },
+		"missing session command":   func(e *sys.MockEnv) { delete(e.Binaries, "who") },
+		"failed session lookup":     func(e *sys.MockEnv) { e.Binaries["who"] = "who"; e.Commands["who"] = sys.CmdResult{ExitCode: 1} },
+		"missing membership": func(e *sys.MockEnv) {
+			e.Commands["pvecm status"] = sys.CmdResult{Stdout: "Total votes: 3\nQuorum: 2\nQuorate: Yes\n"}
+		},
+		"last known voter": func(e *sys.MockEnv) {
+			e.Commands["pvecm status"] = sys.CmdResult{Stdout: "Total votes: 1\nNode votes: 1\nQuorum: 1\nQuorate: Yes\n"}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newHealthyProxmoxCephEnv()
+			change(e)
+			r := RunAll(e, Options{})
+			if r.Summary.Verdict == model.VerdictSafe {
+				t.Fatal("unproven SAFE")
+			}
+		})
+	}
+}

@@ -369,6 +369,8 @@ func TestSVC004SkipsExternallyActivatedUnitsRegression(t *testing.T) {
 
 func TestSVC009StoppedButEnabledPersistentDaemons(t *testing.T) {
 	env := sys.NewMockEnv()
+	env.Dirs["/proc"] = []string{"1"}
+	env.Files["/proc/1/comm"] = "systemd\n"
 	env.Root = true
 	env.Binaries["systemctl"] = "/usr/bin/systemctl"
 	env.Files["/etc/systemd/system/custom-worker.service"] = "[Unit]\nDescription=Worker\n[Service]\nType=simple\nExecStart=/usr/local/bin/worker\n[Install]\nWantedBy=multi-user.target\n"
@@ -464,6 +466,8 @@ func TestSVC009IncompleteInspectionCannotPass(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			env := sys.NewMockEnv()
+			env.Dirs["/proc"] = []string{"1"}
+			env.Files["/proc/1/comm"] = "systemd\n"
 			env.Binaries["systemctl"] = "/usr/bin/systemctl"
 			env.Commands["systemctl --failed --no-legend --plain --no-pager"] = sys.CmdResult{}
 			env.Commands["systemctl list-units --type=service --state=running --no-legend --plain --no-pager"] = sys.CmdResult{}

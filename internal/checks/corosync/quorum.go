@@ -394,14 +394,14 @@ func EvaluateQuorum(st QuorumState, host model.HostInfo, ids QuorumRuleIDs) []mo
 			Remediation: fmt.Sprintf("Review Corosync dynamic quorum settings (`corosync.conf` + `%s`) before rebooting.", ids.StatusCmd),
 		})
 	}
-	if st.HasAsymmetricWeights && !st.LocalIdentityKnown {
+	if !st.LocalIdentityKnown && (st.HasAsymmetricWeights || st.MembershipRows == 0) {
 		findings = append(findings, model.Finding{
 			ID:          "CORO-007",
 			Category:    ids.Category,
 			Severity:    model.SeverityWarn,
 			Title:       "Local Corosync node voting weight could not be uniquely identified",
-			Detail:      "Cluster members carry asymmetric vote weights, but no `(local)` marker or hostname match confirmed this node's exact weight.",
-			Evidence:    fmt.Sprintf("Total votes=%d, Quorum=%d, asymmetric membership rows=%d", st.TotalVotes, st.Quorum, st.MembershipRows),
+			Detail:      "Membership weights are missing or asymmetric and no `(local)` marker or hostname match confirmed this node's exact weight.",
+			Evidence:    fmt.Sprintf("Total votes=%d, Quorum=%d, membership rows=%d", st.TotalVotes, st.Quorum, st.MembershipRows),
 			Remediation: fmt.Sprintf("Confirm local node weight in `corosync.conf` and `%s` before rebooting.", ids.StatusCmd),
 		})
 	}
@@ -412,7 +412,7 @@ func EvaluateQuorum(st QuorumState, host model.HostInfo, ids QuorumRuleIDs) []mo
 		localVotes = 1
 	}
 	postVotes := st.TotalVotes - localVotes
-	if st.TotalVotes > localVotes && st.Quorum > 0 && postVotes < st.Quorum {
+	if st.TotalVotes >= localVotes && st.Quorum > 0 && postVotes < st.Quorum {
 		title := fmt.Sprintf("Rebooting this %s node will break cluster quorum", ids.PlatformLabel)
 		detail := fmt.Sprintf("Cluster currently has %d votes (quorum requires %d; this node holds %d vote(s)). Subtracting this node's active votes leaves %d vote(s), breaking quorum across surviving nodes.", st.TotalVotes, st.Quorum, localVotes, postVotes)
 		if host.IsProxmox {

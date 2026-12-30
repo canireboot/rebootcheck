@@ -41,7 +41,10 @@ func CheckSystemdAndLocks(env sys.Env, host model.HostInfo, extraServiceFindings
 		}
 	}
 
-	activePkgMgrs := FindProcessesByComm(env, pkgProcs)
+	activePkgMgrs, complete := FindProcessesByComm(env, pkgProcs)
+	if !complete {
+		skipped = append(skipped, model.SkippedItem{CheckID: "services.packages", Reason: "Cannot fully inspect package manager processes in /proc"})
+	}
 	if len(activePkgMgrs) > 0 {
 		findings = append(findings, model.Finding{
 			ID:          "SVC-001",
@@ -65,7 +68,7 @@ func CheckSystemdAndLocks(env sys.Env, host model.HostInfo, extraServiceFindings
 				Category:    model.CategoryServices,
 				Severity:    model.SeverityWarn,
 				Title:       "Package manager lock file exists on disk",
-				Detail:      "A lock file was found without an active package manager process; a previous upgrade may have crashed.",
+				Detail:      "A lock file exists. Confirm the package manager is idle and the last upgrade completed.",
 				Evidence:    "Found " + strings.Join(foundLocks, ", "),
 				Remediation: "Verify package database health before rebooting.",
 			})
