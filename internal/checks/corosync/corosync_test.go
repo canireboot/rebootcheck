@@ -146,3 +146,21 @@ func hasFinding(findings []model.Finding, id string) bool {
 	}
 	return false
 }
+
+func TestQuorumtoolExitStatus(t *testing.T) {
+	for _, tc := range []struct {
+		code      int
+		state, id string
+	}{
+		{2, "No", "CORO-001"}, {1, "Yes", "CORO-007"}, {2, "Yes", "CORO-007"},
+	} {
+		e := sys.NewMockEnv()
+		e.Files["/etc/corosync/corosync.conf"] = "quorum { provider: corosync_votequorum }"
+		e.Binaries["corosync-quorumtool"] = "quorumtool"
+		e.Commands["corosync-quorumtool -s"] = sys.CmdResult{ExitCode: tc.code, Stdout: "Nodes: 3\nQuorum: 2\nTotal votes: 3\nQuorate: " + tc.state + "\n"}
+		f, _ := CheckQuorum(e, model.HostInfo{}, DefaultRuleIDs(model.HostInfo{}))
+		if !hasFinding(f, tc.id) {
+			t.Errorf("status %d %s: want %s, got %+v", tc.code, tc.state, tc.id, f)
+		}
+	}
+}

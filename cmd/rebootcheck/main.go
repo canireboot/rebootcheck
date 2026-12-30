@@ -185,6 +185,12 @@ func runSnapshot(args []string) int {
 		fmt.Fprintf(os.Stderr, "failed to save snapshot: %v\n", err)
 		return 3
 	}
+	if snap.NonSystemdInit != "" {
+		fmt.Fprintf(os.Stderr, "PID 1 is %q. Systemd service inventory is not applicable.\n", snap.NonSystemdInit)
+	}
+	for _, reason := range snap.CollectionErrors {
+		fmt.Fprintf(os.Stderr, "Incomplete snapshot: %s\n", reason)
+	}
 	fmt.Printf("Saved pre-reboot snapshot to %s (%d mounts, %d active services, %d listening ports, %d guests, %d docker containers)\n",
 		*outPath, len(snap.Mounts), len(snap.ActiveServices), len(snap.ListeningPorts), len(snap.RunningGuests), len(snap.RunningDocker))
 	return 0

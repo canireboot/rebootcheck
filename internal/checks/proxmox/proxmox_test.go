@@ -87,3 +87,12 @@ func hasFinding(findings []model.Finding, id string) bool {
 	}
 	return false
 }
+
+func TestHAResourceWhitespace(t *testing.T) {
+	e := sys.NewMockEnv()
+	e.Files["/etc/pve/ha/resources.cfg"] = "vm: 101\n state started\nct: 102\n state stopped\n"
+	ha := InspectHAStatus(e, model.HostInfo{IsProxmox: true})
+	if !ha.ManagedStarted["vm:101"] || ha.ManagedStarted["ct:102"] {
+		t.Fatalf("incorrect HA ownership: %v", ha.ManagedStarted)
+	}
+}

@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/canireboot/rebootcheck/internal/model"
@@ -181,9 +182,9 @@ func TestCheckSystemdAndActivePackageManager(t *testing.T) {
 		ExitCode: 0,
 		Stdout:   "nginx.service disabled enabled\n",
 	}
-	env.Commands["systemctl show --property=NeedDaemonReload --value --type=service --state=running"] = sys.CmdResult{
+	env.Commands["systemctl show --property=NeedDaemonReload --value -- nginx.service"] = sys.CmdResult{
 		ExitCode: 0,
-		Stdout:   "no\nyes\n",
+		Stdout:   "yes\n",
 	}
 
 	findings, _ := CheckSystemdAndLocks(env, model.HostInfo{})
@@ -232,5 +233,47 @@ func TestSVC001IgnoresIdleUnattendedUpgradeShutdownDaemon(t *testing.T) {
 	activeFindings, _ := CheckSystemdAndLocks(env, model.HostInfo{OSID: "debian", DistroFamily: "debian"})
 	if !hasFindingID(activeFindings, "SVC-001") {
 		t.Fatalf("expected SVC-001 for active unattended-upgrade process, got %+v", activeFindings)
+	}
+}
+
+func TestSVC001WaitingAptCheckReportsProcessWithoutClaimingUpgrade(t *testing.T) {
+	env := sys.NewMockEnv()
+	env.Dirs["/proc"] = []string{"4412"}
+	env.Files["/proc/4412/comm"] = "apt-get\n"
+	env.Files["/proc/4412/cmdline"] = "apt-get\x00-o\x00DPkg::Lock::Timeout=180\x00check\x00"
+
+	findings, _ := CheckSystemdAndLocks(env, model.HostInfo{OSID: "debian", DistroFamily: "debian"})
+	for _, f := range findings {
+		if f.ID == "SVC-001" {
+			if f.Severity != model.SeverityCritical || !strings.Contains(f.Evidence, "apt-get") {
+				t.Fatalf("expected critical package process evidence, got %+v", f)
+			}
+			if !strings.Contains(strings.ToLower(f.Title), "process") || strings.Contains(strings.ToLower(f.Title), "upgrade") {
+				t.Fatalf("a waiting apt-get check does not establish an upgrade: %q", f.Title)
+			}
+			return
+		}
+	}
+	t.Fatal("missing SVC-001 for a waiting apt-get process")
+}
+
+func TestSVC001OnlyExcludesConfirmedZombies(t *testing.T) {
+	env := sys.NewMockEnv()
+	env.Dirs["/proc"] = []string{"4412"}
+	env.Files["/proc/4412/comm"] = "apt-get\n"
+	for _, tc := range []struct {
+		status string
+		want   bool
+	}{
+		{"Name:\tapt-get\nState:\tZ (zombie)\n", false},
+		{"Name:\tapt-get\nState:\tS (sleeping)\n", true},
+		{"State:\tZZ\n", true},
+		{"Name:\tZ\n", true},
+	} {
+		env.Files["/proc/4412/status"] = tc.status
+		findings, _ := CheckSystemdAndLocks(env, model.HostInfo{OSID: "debian", DistroFamily: "debian"})
+		if hasFindingID(findings, "SVC-001") != tc.want {
+			t.Errorf("unexpected package activity for %q: %+v", tc.status, findings)
+		}
 	}
 }

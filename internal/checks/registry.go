@@ -74,7 +74,7 @@ func AllChecks() []Check {
 			ID:          "services.systemd",
 			Name:        "Systemd Persistence Drift & Failed Units",
 			Category:    model.CategoryServices,
-			Description: "Finds failed units, running services not enabled on boot, pending daemon-reload, broken service configs, and active package manager locks.",
+			Description: "Finds failed units, running services not enabled on boot, pending daemon-reload, broken service configs, and package manager processes or lock files.",
 			Run:         CheckSystemdAndLocks,
 		},
 		{
@@ -209,6 +209,7 @@ func CheckNetworkAndSSH(env sys.Env, host model.HostInfo) ([]model.Finding, []mo
 // automatically loading only the modules applicable to the detected host environment.
 func CheckVirtAndProxmox(env sys.Env, host model.HostInfo) ([]model.Finding, []model.SkippedItem) {
 	var findings []model.Finding
+	var skipped []model.SkippedItem
 	checkedAny := false
 	checkedCluster := false
 
@@ -221,7 +222,9 @@ func CheckVirtAndProxmox(env sys.Env, host model.HostInfo) ([]model.Finding, []m
 	}
 
 	// Peer Module 2: Proxmox VE (VM/LXC Guests, HA Manager)
-	if pveFindings, ok := proxmox.CheckHost(env, host); ok {
+	if host.IsProxmox {
+		pveFindings, gaps := proxmox.InspectHost(env, host)
+		skipped = append(skipped, gaps...)
 		checkedAny = true
 		checkedCluster = true
 		findings = append(findings, pveFindings...)
@@ -235,7 +238,8 @@ func CheckVirtAndProxmox(env sys.Env, host model.HostInfo) ([]model.Finding, []m
 		findings = append(findings, cephFindings...)
 	}
 
-	if dockerFindings, ok := services.CheckDockerRestartPolicies(env); ok {
+	if dockerFindings, ok, gaps := services.CheckDockerRestartPolicies(env); ok {
+		skipped = append(skipped, gaps...)
 		checkedAny = true
 		findings = append(findings, dockerFindings...)
 	}
@@ -244,7 +248,7 @@ func CheckVirtAndProxmox(env sys.Env, host model.HostInfo) ([]model.Finding, []m
 		findings = append(findings, kubeFindings...)
 	}
 
-	if len(findings) == 0 {
+	if len(findings) == 0 && len(skipped) == 0 {
 		if host.IsProxmox {
 			findings = append(findings, model.Finding{
 				ID:       "VIRT-000",
@@ -276,7 +280,7 @@ func CheckVirtAndProxmox(env sys.Env, host model.HostInfo) ([]model.Finding, []m
 		}
 	}
 
-	return findings, nil
+	return findings, skipped
 }
 
 func CheckLiveWorkloads(env sys.Env, host model.HostInfo) ([]model.Finding, []model.SkippedItem) {
@@ -325,6 +329,22 @@ func InspectHost(env sys.Env) model.HostInfo {
 	return info
 }
 
+// Some optional probes have command-specific exit conventions. A timeout or
+// truncated stream is never a complete response under any such convention.
+type boundedProbe struct {
+	sys.Env
+	gaps []model.SkippedItem
+	id   string
+}
+
+func (p *boundedProbe) RunCmd(timeout time.Duration, name string, args ...string) sys.CmdResult {
+	r := p.Env.RunCmd(timeout, name, args...)
+	if r.Incomplete() {
+		p.gaps = append(p.gaps, model.SkippedItem{CheckID: p.id, Reason: name + ": " + r.Err.Error()})
+	}
+	return r
+}
+
 // RunAll executes all selected checks and produces a scored Report.
 func RunAll(env sys.Env, opts Options) model.Report {
 	start := time.Now()
@@ -338,8 +358,14 @@ func RunAll(env sys.Env, opts Options) model.Report {
 		if len(opts.Categories) > 0 && !opts.Categories[chk.Category] {
 			continue
 		}
-		f, s := chk.Run(env, host)
-		findings = append(findings, f...)
+		probe := &boundedProbe{Env: env, id: chk.ID}
+		f, s := chk.Run(probe, host)
+		skipped = append(skipped, probe.gaps...)
+		for _, finding := range f {
+			if len(probe.gaps) == 0 || finding.Severity != model.SeverityPass {
+				findings = append(findings, finding)
+			}
+		}
 		skipped = append(skipped, s...)
 	}
 

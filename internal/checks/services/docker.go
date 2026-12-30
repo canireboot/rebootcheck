@@ -135,25 +135,26 @@ func CheckDockerDrift(env sys.Env, procs map[string]common.ProcTiming) []model.F
 	return nil
 }
 
-// CheckDockerRestartPolicies flags running Docker containers with RestartPolicy=no (VIRT-005).
-func CheckDockerRestartPolicies(env sys.Env) ([]model.Finding, bool) {
+// CheckDockerRestartPolicies flags running Docker containers without automatic startup on daemon restart (VIRT-005).
+func CheckDockerRestartPolicies(env sys.Env) ([]model.Finding, bool, []model.SkippedItem) {
 	if _, err := env.LookPath("docker"); err != nil {
-		return nil, false
+		return nil, false, nil
 	}
 	res := env.RunCmd(4*time.Second, "docker", "ps", "-q")
 	if res.ExitCode != 0 {
-		return nil, false
+		return nil, true, []model.SkippedItem{{CheckID: "virt.docker", Reason: "docker ps failed"}}
 	}
 	ids := strings.Fields(strings.TrimSpace(res.Stdout))
 	if len(ids) == 0 {
-		return nil, true
+		return nil, true, nil
 	}
 	args := append([]string{"inspect", "--format", "{{.Name}}={{.HostConfig.RestartPolicy.Name}}"}, ids...)
 	insp := env.RunCmd(5*time.Second, "docker", args...)
 	if insp.ExitCode != 0 {
-		return nil, true
+		return nil, true, []model.SkippedItem{{CheckID: "virt.docker", Reason: "docker inspect failed"}}
 	}
 	var noRestart []string
+	policies := make(map[string]bool)
 	for _, line := range strings.Split(insp.Stdout, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -163,13 +164,23 @@ func CheckDockerRestartPolicies(env sys.Env) ([]model.Finding, bool) {
 		if len(parts) == 2 {
 			name := strings.TrimPrefix(parts[0], "/")
 			policy := strings.TrimSpace(parts[1])
-			if policy == "" || policy == "no" {
+			switch policy {
+			case "no", "", "always", "unless-stopped", "on-failure":
+				if name != "" {
+					policies[name] = true
+				}
+			}
+			if policy == "" || policy == "no" || policy == "on-failure" {
 				noRestart = append(noRestart, name)
 			}
 		}
 	}
+	var skips []model.SkippedItem
+	if len(policies) != len(ids) {
+		skips = append(skips, model.SkippedItem{CheckID: "virt.docker", Reason: "Incomplete container restart policy inventory"})
+	}
 	if len(noRestart) == 0 {
-		return nil, true
+		return nil, true, skips
 	}
 	preview := noRestart
 	if len(preview) > 8 {
@@ -179,11 +190,11 @@ func CheckDockerRestartPolicies(env sys.Env) ([]model.Finding, bool) {
 		ID:          "VIRT-005",
 		Category:    model.CategoryVirt,
 		Severity:    model.SeverityWarn,
-		Title:       fmt.Sprintf("%d running Docker container(s) have no restart policy", len(noRestart)),
-		Detail:      "Containers with RestartPolicy=no will stay stopped after the host reboots.",
+		Title:       fmt.Sprintf("%d running Docker container(s) lack a daemon restart policy", len(noRestart)),
+		Detail:      "The no and on-failure policies do not start containers when the Docker daemon restarts.",
 		Evidence:    strings.Join(preview, ", "),
 		Remediation: "Update restart policy if persistent: `docker update --restart unless-stopped <container>`.",
-	}}, true
+	}}, true, skips
 }
 
 // CheckDockerResolvRace checks if docker.service is enabled while /etc/resolv.conf is missing/empty (ORD-007).

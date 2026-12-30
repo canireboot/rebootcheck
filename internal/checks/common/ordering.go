@@ -301,8 +301,8 @@ func checkUnitCyclesAndVerify(env sys.Env, units []parsedUnit) []model.Finding {
 		for _, dep := range u.After {
 			adj[dep] = append(adj[dep], u.Name)
 		}
-		for _, dep := range u.Before {
-			adj[u.Name] = append(adj[u.Name], dep)
+		if len(u.Before) > 0 {
+			adj[u.Name] = append(adj[u.Name], u.Before...)
 		}
 	}
 

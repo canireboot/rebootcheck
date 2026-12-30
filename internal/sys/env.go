@@ -3,6 +3,7 @@ package sys
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net"
 	"os"
 	"os/exec"
@@ -27,6 +28,11 @@ type CmdResult struct {
 	Stderr   string
 	ExitCode int
 	Err      error
+}
+
+// Incomplete identifies failures independent of the tool's exit conventions.
+func (r CmdResult) Incomplete() bool {
+	return errors.Is(r.Err, context.DeadlineExceeded) || errors.Is(r.Err, ErrOutputLimit) || errors.Is(r.Err, exec.ErrWaitDelay)
 }
 
 // Env abstracts read-only Linux host inspection so checks are deterministic and unit-testable.
@@ -100,6 +106,9 @@ func (e *RealEnv) LookPath(name string) (string, error) {
 	return exec.LookPath(name)
 }
 
+// ErrOutputLimit indicates that a command did not return a complete inventory.
+var ErrOutputLimit = errors.New("command output exceeded the capture limit")
+
 const maxCmdOutputBytes = 2 << 20 // 2 MiB safety cap per stream
 
 type limitedBuffer struct {
@@ -137,11 +146,18 @@ func (e *RealEnv) RunCmd(timeout time.Duration, name string, args ...string) Cmd
 	cmd := exec.CommandContext(ctx, name, args...)
 	stdout := &limitedBuffer{limit: maxCmdOutputBytes}
 	stderr := &limitedBuffer{limit: maxCmdOutputBytes}
+	// Bound waits for inherited pipes if a subprocess outlives its parent.
+	cmd.WaitDelay = time.Second
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANG=C")
 
 	err := cmd.Run()
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	} else if stdout.truncated || stderr.truncated {
+		err = ErrOutputLimit
+	}
 	exitCode := 0
 	if err != nil {
 		if exitErr, ok := err.(*exec.ExitError); ok {

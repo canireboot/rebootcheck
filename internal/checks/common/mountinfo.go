@@ -232,13 +232,19 @@ func ParseProcMountsFallback(content string) []MountInfoEntry {
 // falling back to /proc/mounts if mountinfo is unavailable.
 func ReadEffectiveMounts(env sys.Env) ([]MountInfoEntry, string, error) {
 	if raw, err := env.ReadFile("/proc/self/mountinfo"); err == nil && strings.TrimSpace(string(raw)) != "" {
-		return ParseMountInfo(string(raw)), "/proc/self/mountinfo", nil
+		if entries := ParseMountInfo(string(raw)); len(entries) > 0 {
+			return entries, "/proc/self/mountinfo", nil
+		}
 	}
 	raw, err := env.ReadFile("/proc/mounts")
 	if err != nil {
 		return nil, "", err
 	}
-	return ParseProcMountsFallback(string(raw)), "/proc/mounts", nil
+	entries := ParseProcMountsFallback(string(raw))
+	if len(entries) == 0 {
+		return nil, "", fmt.Errorf("no usable mount entries")
+	}
+	return entries, "/proc/mounts", nil
 }
 
 // EffectiveMountsByPath collapses stacked entries to the active top-most mount per mountpoint

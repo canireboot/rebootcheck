@@ -41,14 +41,17 @@ func CheckSystemdAndLocks(env sys.Env, host model.HostInfo, extraServiceFindings
 		}
 	}
 
-	activePkgMgrs := FindProcessesByComm(env, pkgProcs)
+	activePkgMgrs, complete := FindProcessesByComm(env, pkgProcs)
+	if !complete {
+		skipped = append(skipped, model.SkippedItem{CheckID: "services.packages", Reason: "Cannot fully inspect package manager processes in /proc"})
+	}
 	if len(activePkgMgrs) > 0 {
 		findings = append(findings, model.Finding{
 			ID:          "SVC-001",
 			Category:    model.CategoryServices,
 			Severity:    model.SeverityCritical,
-			Title:       "Package manager upgrade is actively running",
-			Detail:      "Rebooting mid-upgrade interrupts post-install scripts, initramfs generation, or package database updates and can break the OS.",
+			Title:       "Package manager process detected",
+			Detail:      "The process may be waiting or checking packages. If an update is in progress, rebooting can interrupt package configuration or initramfs generation.",
 			Evidence:    "Running processes: " + strings.Join(activePkgMgrs, ", "),
 			Remediation: "Wait for package operations to complete before rebooting.",
 		})
@@ -65,7 +68,7 @@ func CheckSystemdAndLocks(env sys.Env, host model.HostInfo, extraServiceFindings
 				Category:    model.CategoryServices,
 				Severity:    model.SeverityWarn,
 				Title:       "Package manager lock file exists on disk",
-				Detail:      "A lock file was found without an active package manager process; a previous upgrade may have crashed.",
+				Detail:      "A lock file exists. Confirm the package manager is idle and the last upgrade completed.",
 				Evidence:    "Found " + strings.Join(foundLocks, ", "),
 				Remediation: "Verify package database health before rebooting.",
 			})
@@ -124,7 +127,7 @@ func CheckSystemdAndLocks(env sys.Env, host model.HostInfo, extraServiceFindings
 	}
 
 	// SVC-004 (running but disabled), SVC-006 (competing web servers enabled),
-	// and SVC-009 (stopped persistent daemons that remain enabled and will auto-start on boot)
+	// and SVC-009 (stopped persistent daemons that remain enabled and may start on boot)
 	activeRes := env.RunCmd(4*time.Second, "systemctl", "list-units", "--type=service", "--state=running", "--no-legend", "--plain", "--no-pager")
 	unitFilesRes := env.RunCmd(4*time.Second, "systemctl", "list-unit-files", "--type=service", "--no-legend", "--plain", "--no-pager")
 	if activeRes.ExitCode != 0 || unitFilesRes.ExitCode != 0 {
@@ -140,14 +143,18 @@ func CheckSystemdAndLocks(env sys.Env, host model.HostInfo, extraServiceFindings
 			Reason:  "systemd unit persistence inspection incomplete (" + strings.Join(parts, ", ") + ")",
 		})
 	} else {
+		invalidUnit := false
 		unitState := make(map[string]string)
 		for _, line := range strings.Split(unitFilesRes.Stdout, "\n") {
 			fields := strings.Fields(line)
-			if len(fields) >= 2 {
+			if len(fields) >= 2 && strings.HasSuffix(fields[0], ".service") {
 				unitState[fields[0]] = fields[1]
+			} else if len(fields) > 0 {
+				invalidUnit = true
 			}
 		}
 		runningSet := make(map[string]bool)
+		var running []string
 		var disabledRunning []string
 		for _, line := range strings.Split(activeRes.Stdout, "\n") {
 			fields := strings.Fields(line)
@@ -155,8 +162,13 @@ func CheckSystemdAndLocks(env sys.Env, host model.HostInfo, extraServiceFindings
 				continue
 			}
 			unit := fields[0]
+			if !strings.HasSuffix(unit, ".service") || runningSet[unit] {
+				invalidUnit = true
+				continue
+			}
 			runningSet[unit] = true
-			if !strings.HasSuffix(unit, ".service") || strings.Contains(unit, "@") {
+			running = append(running, unit)
+			if strings.Contains(unit, "@") {
 				continue
 			}
 			st, ok := unitState[unit]
@@ -167,6 +179,9 @@ func CheckSystemdAndLocks(env sys.Env, host model.HostInfo, extraServiceFindings
 					disabledRunning = append(disabledRunning, fmt.Sprintf("%s (%s)", unit, st))
 				}
 			}
+		}
+		if invalidUnit || len(unitState) == 0 {
+			skipped = append(skipped, model.SkippedItem{CheckID: "services.systemd.units", Reason: "Unrecognized or missing systemd service inventory"})
 		}
 		if len(disabledRunning) > 0 {
 			preview := disabledRunning
@@ -203,8 +218,8 @@ func CheckSystemdAndLocks(env sys.Env, host model.HostInfo, extraServiceFindings
 			})
 		}
 
-		// SVC-009: Manually stopped persistent daemons that remain enabled and will auto-start on boot
-		var enabledStopped []string
+		// SVC-009: Inactive persistent daemons that remain enabled and may start on boot
+		var enabledStopped, unverified []string
 		for unit, st := range unitState {
 			if st != "enabled" || runningSet[unit] || failedSet[unit] {
 				continue
@@ -215,9 +230,19 @@ func CheckSystemdAndLocks(env sys.Env, host model.HostInfo, extraServiceFindings
 			if !isCandidatePersistentDaemon(env, unit) {
 				continue
 			}
-			if isPersistentStoppedUnit(env, unit) {
+			stopped, err := isPersistentStoppedUnit(env, unit)
+			if err != nil {
+				unverified = append(unverified, fmt.Sprintf("%s (%v)", unit, err))
+			} else if stopped {
 				enabledStopped = append(enabledStopped, fmt.Sprintf("%s (enabled, inactive)", unit))
 			}
+		}
+		if len(unverified) > 0 {
+			sort.Strings(unverified)
+			skipped = append(skipped, model.SkippedItem{
+				CheckID: "services.systemd.persistence",
+				Reason:  "Could not verify enabled services via systemctl show: " + strings.Join(unverified, ", "),
+			})
 		}
 		if len(enabledStopped) > 0 {
 			sort.Strings(enabledStopped)
@@ -229,26 +254,44 @@ func CheckSystemdAndLocks(env sys.Env, host model.HostInfo, extraServiceFindings
 				ID:          "SVC-009",
 				Category:    model.CategoryServices,
 				Severity:    model.SeverityWarn,
-				Title:       fmt.Sprintf("%d stopped service(s) are still enabled and will auto-start after reboot", len(enabledStopped)),
-				Detail:      "Manually stopped services that remain enabled in systemd will unexpectedly start back up after reboot, potentially reclaiming ports or resuming paused workloads.",
+				Title:       fmt.Sprintf("%d stopped service(s) are still enabled and may start after reboot", len(enabledStopped)),
+				Detail:      "Inactive services that remain enabled in systemd may start after reboot, potentially reclaiming ports or resuming paused workloads.",
 				Evidence:    strings.Join(preview, ", "),
-				Remediation: "If these services should stay stopped across reboots, disable or mask them (`sudo systemctl disable <service>` or `sudo systemctl mask <service>`).",
+				Remediation: "Review the unit and its dependencies with `systemctl cat <service>` and `systemctl list-dependencies --reverse <service>` before changing its boot policy.",
 			})
 		}
-	}
-
-	// SVC-005: Units needing daemon-reload
-	reloadRes := env.RunCmd(2*time.Second, "systemctl", "show", "--property=NeedDaemonReload", "--value", "--type=service", "--state=running")
-	if reloadRes.ExitCode == 0 && strings.Contains(reloadRes.Stdout, "yes") {
-		findings = append(findings, model.Finding{
-			ID:          "SVC-005",
-			Category:    model.CategoryServices,
-			Severity:    model.SeverityWarn,
-			Title:       "Modified systemd unit files on disk have not been reloaded",
-			Detail:      "One or more unit files changed on disk since systemd last loaded them; untested unit changes will take effect on reboot.",
-			Evidence:    "NeedDaemonReload=yes reported by systemd",
-			Remediation: "Run `sudo systemctl daemon-reload` and verify modified unit files with `systemd-analyze verify`.",
-		})
+		// Without unit arguments systemctl show queries the manager, not the
+		// running services. Require exactly one property per requested unit.
+		if len(running) > 0 {
+			args := append([]string{"show", "--property=NeedDaemonReload", "--value", "--"}, running...)
+			reloadRes := env.RunCmd(4*time.Second, "systemctl", args...)
+			values := strings.Fields(reloadRes.Stdout)
+			reloadKnown := reloadRes.ExitCode == 0 && len(values) == len(running)
+			needsReload := false
+			for _, value := range values {
+				switch value {
+				case "yes":
+					needsReload = true
+				case "no":
+				default:
+					reloadKnown = false
+				}
+			}
+			if !reloadKnown {
+				skipped = append(skipped, model.SkippedItem{CheckID: "services.systemd.reload", Reason: "Could not determine NeedDaemonReload for every running service"})
+			}
+			if needsReload && reloadRes.ExitCode == 0 {
+				findings = append(findings, model.Finding{
+					ID:          "SVC-005",
+					Category:    model.CategoryServices,
+					Severity:    model.SeverityWarn,
+					Title:       "Modified systemd unit files on disk have not been reloaded",
+					Detail:      "One or more unit files changed on disk since systemd last loaded them; untested unit changes will take effect on reboot.",
+					Evidence:    "NeedDaemonReload=yes reported by systemd",
+					Remediation: "Run `sudo systemctl daemon-reload` and verify modified unit files with `systemd-analyze verify`.",
+				})
+			}
+		}
 	}
 
 	if len(findings) == 0 && len(skipped) == 0 {
@@ -438,11 +481,11 @@ func isCandidatePersistentDaemon(env sys.Env, unit string) bool {
 // genuinely a long-running daemon currently in ActiveState=inactive, excluding
 // oneshot/dbus units, active(exited) umbrellas (e.g. Debian postgresql.service),
 // socket/timer-triggered units, and units skipped by Condition*= directives.
-func isPersistentStoppedUnit(env sys.Env, unit string) bool {
+func isPersistentStoppedUnit(env sys.Env, unit string) (bool, error) {
 	res := env.RunCmd(
 		2*time.Second,
 		"systemctl",
-		"show",
+		"show", "--all", // Include empty TriggeredBy so omitted properties are detectable.
 		"-p", "Type",
 		"-p", "ActiveState",
 		"-p", "TriggeredBy",
@@ -450,8 +493,8 @@ func isPersistentStoppedUnit(env sys.Env, unit string) bool {
 		"-p", "LoadState",
 		unit,
 	)
-	if res.ExitCode != 0 || strings.TrimSpace(res.Stdout) == "" {
-		return false
+	if res.ExitCode != 0 {
+		return false, fmt.Errorf("exit %d", res.ExitCode)
 	}
 	props := make(map[string]string)
 	for _, line := range strings.Split(res.Stdout, "\n") {
@@ -460,21 +503,14 @@ func isPersistentStoppedUnit(env sys.Env, unit string) bool {
 			props[k] = strings.TrimSpace(v)
 		}
 	}
-	if props["LoadState"] != "" && props["LoadState"] != "loaded" {
-		return false
+	if props["LoadState"] != "loaded" {
+		return false, fmt.Errorf("unexpected LoadState %q", props["LoadState"])
 	}
-	if props["ActiveState"] != "inactive" {
-		return false
+	_, hasTriggers := props["TriggeredBy"]
+	if !hasTriggers || props["ActiveState"] == "" || props["Type"] == "" ||
+		(props["ConditionResult"] != "yes" && props["ConditionResult"] != "no") {
+		return false, fmt.Errorf("incomplete service properties")
 	}
-	if props["TriggeredBy"] != "" {
-		return false
-	}
-	if props["ConditionResult"] == "no" {
-		return false
-	}
-	switch props["Type"] {
-	case "oneshot", "dbus":
-		return false
-	}
-	return true
+	return props["ActiveState"] == "inactive" && props["TriggeredBy"] == "" &&
+		props["ConditionResult"] == "yes" && props["Type"] != "oneshot" && props["Type"] != "dbus", nil
 }

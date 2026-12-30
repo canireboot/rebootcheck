@@ -23,14 +23,21 @@ type HAStatus struct {
 // Corosync quorum/KNET/QDevice and Ceph MON/OSD/noout are handled by their respective peer modules
 // (internal/checks/corosync and internal/checks/ceph).
 func CheckHost(env sys.Env, host model.HostInfo) ([]model.Finding, bool) {
+	findings, _ := InspectHost(env, host)
+	return findings, host.IsProxmox
+}
+
+// InspectHost reports inventory gaps separately from confirmed guest risks.
+func InspectHost(env sys.Env, host model.HostInfo) ([]model.Finding, []model.SkippedItem) {
 	if !host.IsProxmox {
-		return nil, false
+		return nil, nil
 	}
 	ha := InspectHAStatus(env, host)
-	var findings []model.Finding
-	findings = append(findings, checkGuestsWithHA(env, ha)...)
-	findings = append(findings, evaluateHAManager(ha)...)
-	return findings, true
+	findings, skips := checkGuestsWithHA(env, ha)
+	if !ha.Available && env.FileExists("/etc/pve/ha/resources.cfg") {
+		skips = append(skips, model.SkippedItem{CheckID: "virt.ha", Reason: "HA resources configured but ha-manager status unavailable"})
+	}
+	return append(findings, evaluateHAManager(ha)...), skips
 }
 
 // CheckPmxcfsDrift checks whether Proxmox's cluster filesystem (/etc/pve/corosync.conf)
@@ -60,7 +67,8 @@ func CheckPmxcfsDrift(env sys.Env, host model.HostInfo) []model.Finding {
 
 // CheckGuests inspects running Proxmox VMs and LXCs without external HA context (backward-compatible helper).
 func CheckGuests(env sys.Env) []model.Finding {
-	return checkGuestsWithHA(env, HAStatus{ManagedStarted: make(map[string]bool)})
+	findings, _ := checkGuestsWithHA(env, HAStatus{ManagedStarted: make(map[string]bool)})
+	return findings
 }
 
 // CheckHAManager inspects `ha-manager status` directly (backward-compatible helper).
@@ -93,6 +101,9 @@ func InspectHAStatus(env sys.Env, host model.HostInfo) HAStatus {
 				flushRes()
 				fields := strings.Fields(trimmed)
 				curSID = strings.ToLower(fields[0])
+				if strings.HasSuffix(curSID, ":") && len(fields) > 1 {
+					curSID += fields[1]
+				}
 				curState = "started"
 				continue
 			}
@@ -110,7 +121,6 @@ func InspectHAStatus(env sys.Env, host model.HostInfo) HAStatus {
 	if res.ExitCode != 0 || strings.TrimSpace(res.Stdout) == "" {
 		return ha
 	}
-	ha.Available = true
 
 	shortHost := strings.SplitN(strings.ToLower(host.Hostname), ".", 2)[0]
 	for _, rawLine := range strings.Split(res.Stdout, "\n") {
@@ -120,6 +130,9 @@ func InspectHAStatus(env sys.Env, host model.HostInfo) HAStatus {
 		}
 		low := strings.ToLower(line)
 
+		if low == "quorum ok" {
+			ha.Available = true
+		}
 		if strings.HasPrefix(low, "lrm ") {
 			fields := strings.Fields(line)
 			if len(fields) >= 2 {
@@ -181,7 +194,61 @@ func readHAShutdownPolicy(env sys.Env, host model.HostInfo) string {
 	return "conditional"
 }
 
-func checkGuestsWithHA(env sys.Env, ha HAStatus) []model.Finding {
+// RunningGuests shares the same inventory validation between preflight and verification.
+func RunningGuests(env sys.Env) ([]model.GuestRecord, []model.SkippedItem) {
+	var skipped []model.SkippedItem
+	skip := func(reason string) {
+		skipped = append(skipped, model.SkippedItem{CheckID: "virt.guests", Reason: reason})
+	}
+	list := func(tool string, statusIndex int) []model.GuestRecord {
+		if _, err := env.LookPath(tool); err != nil {
+			skip(tool + " not available")
+			return nil
+		}
+		res := env.RunCmd(4*time.Second, tool, "list")
+		lines := strings.Split(strings.TrimSpace(res.Stdout), "\n")
+		header := strings.Fields(lines[0])
+		if res.ExitCode != 0 || len(header) <= statusIndex || header[0] != "VMID" || !strings.EqualFold(header[statusIndex], "status") {
+			skip(tool + " list failed or returned an unrecognized header")
+			return nil
+		}
+		var running []model.GuestRecord
+		for _, line := range lines[1:] {
+			fields := strings.Fields(line)
+			if len(fields) == 0 {
+				continue
+			}
+			if len(fields) <= statusIndex || strings.Trim(fields[0], "0123456789") != "" {
+				skip(tool + " list returned an invalid guest row")
+				continue
+			}
+			switch fields[statusIndex] {
+			case "running":
+				guest := model.GuestRecord{ID: fields[0], Type: "qemu", Name: fields[1]}
+				if tool == "pct" {
+					guest.Type = "lxc"
+					guest.Name = guest.ID
+					if len(fields) > 2 {
+						guest.Name = fields[len(fields)-1]
+					}
+				}
+				running = append(running, guest)
+			case "stopped":
+			default:
+				skip(tool + " list returned an unsupported guest state")
+			}
+		}
+		return running
+	}
+	vms := list("qm", 2)
+	return append(vms, list("pct", 1)...), skipped
+}
+
+func checkGuestsWithHA(env sys.Env, ha HAStatus) ([]model.Finding, []model.SkippedItem) {
+	guests, skipped := RunningGuests(env)
+	skip := func(reason string) {
+		skipped = append(skipped, model.SkippedItem{CheckID: "virt.guests", Reason: reason})
+	}
 	var findings []model.Finding
 	var runningVMs, unmanagedNoAutoVMs, haManagedRunning, infraNoOrder []string
 	onBootCount := 0
@@ -197,92 +264,76 @@ func checkGuestsWithHA(env sys.Env, ha HAStatus) []model.Finding {
 		return strings.Contains(cfg, "hostpci")
 	}
 
-	if _, err := env.LookPath("qm"); err == nil {
-		res := env.RunCmd(4*time.Second, "qm", "list")
-		if res.ExitCode == 0 {
-			for idx, line := range strings.Split(res.Stdout, "\n") {
-				if idx == 0 {
-					continue
-				}
-				fields := strings.Fields(line)
-				if len(fields) >= 3 && fields[2] == "running" {
-					vmid, name := fields[0], fields[1]
-					sid := "vm:" + vmid
-					isHA := ha.ManagedStarted[sid]
-					if isHA {
-						haManagedRunning = append(haManagedRunning, fmt.Sprintf("VM %s(%s)[HA]", vmid, name))
-					}
-					runningVMs = append(runningVMs, fmt.Sprintf("%s(%s)", vmid, name))
-					cfgPath := fmt.Sprintf("/etc/pve/qemu-server/%s.conf", vmid)
-					if cfgBytes, err := env.ReadFile(cfgPath); err == nil {
-						cfg := string(cfgBytes)
-						if strings.Contains(cfg, "onboot: 1") {
-							onBootCount++
-						} else if !isHA {
-							// A running HA-managed guest with onboot=0 is governed by HA Manager, not pve-guests onboot
-							unmanagedNoAutoVMs = append(unmanagedNoAutoVMs, fmt.Sprintf("VM %s(%s)", vmid, name))
-						}
-						if isInfraGuest(name, cfg) && !strings.Contains(cfg, "startup:") {
-							infraNoOrder = append(infraNoOrder, fmt.Sprintf("VM %s(%s)", vmid, name))
-						}
-					}
-				}
+	for _, guest := range guests {
+		if guest.Type != "qemu" {
+			continue
+		}
+		vmid, name := guest.ID, guest.Name
+		sid := "vm:" + vmid
+		isHA := ha.ManagedStarted[sid]
+		if isHA {
+			haManagedRunning = append(haManagedRunning, fmt.Sprintf("VM %s(%s)[HA]", vmid, name))
+		}
+		runningVMs = append(runningVMs, fmt.Sprintf("%s(%s)", vmid, name))
+		cfgPath := fmt.Sprintf("/etc/pve/qemu-server/%s.conf", vmid)
+		if cfgBytes, err := env.ReadFile(cfgPath); err == nil {
+			cfg := string(cfgBytes)
+			if strings.Contains(cfg, "onboot: 1") {
+				onBootCount++
+			} else if !isHA {
+				// A running HA-managed guest with onboot=0 is governed by HA Manager, not pve-guests onboot
+				unmanagedNoAutoVMs = append(unmanagedNoAutoVMs, fmt.Sprintf("VM %s(%s)", vmid, name))
 			}
+			if isInfraGuest(name, cfg) && !strings.Contains(cfg, "startup:") {
+				infraNoOrder = append(infraNoOrder, fmt.Sprintf("VM %s(%s)", vmid, name))
+			}
+		} else {
+			skip("Cannot read " + cfgPath)
 		}
 	}
 
 	var runningCTs, unmanagedNoAutoCTs, riskyLXCBinds []string
 	netMounts := collectNetworkMountPrefixes(env)
 
-	if _, err := env.LookPath("pct"); err == nil {
-		res := env.RunCmd(4*time.Second, "pct", "list")
-		if res.ExitCode == 0 {
-			for idx, line := range strings.Split(res.Stdout, "\n") {
-				if idx == 0 {
-					continue
-				}
-				fields := strings.Fields(line)
-				if len(fields) >= 2 && fields[1] == "running" {
-					ctid := fields[0]
-					name := ctid
-					if len(fields) >= 3 {
-						name = fields[len(fields)-1]
-					}
-					sid := "ct:" + ctid
-					isHA := ha.ManagedStarted[sid]
-					if isHA {
-						haManagedRunning = append(haManagedRunning, fmt.Sprintf("CT %s(%s)[HA]", ctid, name))
-					}
-					runningCTs = append(runningCTs, fmt.Sprintf("%s(%s)", ctid, name))
-					cfgPath := fmt.Sprintf("/etc/pve/lxc/%s.conf", ctid)
-					if cfgBytes, err := env.ReadFile(cfgPath); err == nil {
-						cfg := string(cfgBytes)
-						if strings.Contains(cfg, "onboot: 1") {
-							onBootCount++
-						} else if !isHA {
-							unmanagedNoAutoCTs = append(unmanagedNoAutoCTs, fmt.Sprintf("CT %s(%s)", ctid, name))
-						}
-						if isInfraGuest(name, cfg) && !strings.Contains(cfg, "startup:") {
-							infraNoOrder = append(infraNoOrder, fmt.Sprintf("CT %s(%s)", ctid, name))
-						}
-						for _, cfgLine := range strings.Split(cfg, "\n") {
-							t := strings.TrimSpace(cfgLine)
-							if strings.HasPrefix(t, "mp") && strings.Contains(t, ": /") {
-								parts := strings.SplitN(t, ":", 2)
-								if len(parts) == 2 {
-									hostPath := strings.TrimSpace(strings.SplitN(parts[1], ",", 2)[0])
-									for _, nmp := range netMounts {
-										if hostPath == nmp || strings.HasPrefix(hostPath, nmp+"/") {
-											riskyLXCBinds = append(riskyLXCBinds, fmt.Sprintf("CT %s(%s) %s -> %s", ctid, name, parts[0], hostPath))
-											break
-										}
-									}
-								}
+	for _, guest := range guests {
+		if guest.Type != "lxc" {
+			continue
+		}
+		ctid, name := guest.ID, guest.Name
+		sid := "ct:" + ctid
+		isHA := ha.ManagedStarted[sid]
+		if isHA {
+			haManagedRunning = append(haManagedRunning, fmt.Sprintf("CT %s(%s)[HA]", ctid, name))
+		}
+		runningCTs = append(runningCTs, fmt.Sprintf("%s(%s)", ctid, name))
+		cfgPath := fmt.Sprintf("/etc/pve/lxc/%s.conf", ctid)
+		if cfgBytes, err := env.ReadFile(cfgPath); err == nil {
+			cfg := string(cfgBytes)
+			if strings.Contains(cfg, "onboot: 1") {
+				onBootCount++
+			} else if !isHA {
+				unmanagedNoAutoCTs = append(unmanagedNoAutoCTs, fmt.Sprintf("CT %s(%s)", ctid, name))
+			}
+			if isInfraGuest(name, cfg) && !strings.Contains(cfg, "startup:") {
+				infraNoOrder = append(infraNoOrder, fmt.Sprintf("CT %s(%s)", ctid, name))
+			}
+			for _, cfgLine := range strings.Split(cfg, "\n") {
+				t := strings.TrimSpace(cfgLine)
+				if strings.HasPrefix(t, "mp") && strings.Contains(t, ": /") {
+					parts := strings.SplitN(t, ":", 2)
+					if len(parts) == 2 {
+						hostPath := strings.TrimSpace(strings.SplitN(parts[1], ",", 2)[0])
+						for _, nmp := range netMounts {
+							if hostPath == nmp || strings.HasPrefix(hostPath, nmp+"/") {
+								riskyLXCBinds = append(riskyLXCBinds, fmt.Sprintf("CT %s(%s) %s -> %s", ctid, name, parts[0], hostPath))
+								break
 							}
 						}
 					}
 				}
 			}
+		} else {
+			skip("Cannot read " + cfgPath)
 		}
 	}
 
@@ -356,7 +407,7 @@ func checkGuestsWithHA(env sys.Env, ha HAStatus) []model.Finding {
 		})
 	}
 
-	return findings
+	return findings, skipped
 }
 
 func evaluateHAManager(ha HAStatus) []model.Finding {

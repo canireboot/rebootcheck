@@ -28,7 +28,11 @@ func CheckBootIntegrity(env sys.Env, host model.HostInfo) ([]model.Finding, []mo
 	var findings []model.Finding
 
 	// 1. Check /boot kernel & matching initramfs
+	var skipped []model.SkippedItem
 	bootFiles, err := env.ReadDirNames("/boot")
+	if err != nil || len(bootFiles) == 0 {
+		skipped = append(skipped, model.SkippedItem{CheckID: "boot.kernel", Reason: "Cannot inspect kernel images in an empty or unreadable /boot"})
+	}
 	if err == nil && len(bootFiles) > 0 {
 		fileSet := make(map[string]bool, len(bootFiles))
 		var kernels []string
@@ -37,6 +41,9 @@ func CheckBootIntegrity(env sys.Env, host model.HostInfo) ([]model.Finding, []mo
 			if strings.HasPrefix(f, "vmlinuz-") {
 				kernels = append(kernels, strings.TrimPrefix(f, "vmlinuz-"))
 			}
+		}
+		if len(kernels) == 0 {
+			skipped = append(skipped, model.SkippedItem{CheckID: "boot.kernel", Reason: "No recognizable vmlinuz kernel images in /boot. Verify the boot layout manually."})
 		}
 		sort.Strings(kernels)
 
@@ -183,7 +190,7 @@ func CheckBootIntegrity(env sys.Env, host model.HostInfo) ([]model.Finding, []mo
 	// 6. Stale initramfs / grub.cfg checks using distro trigger configs
 	findings = append(findings, checkStaleBootArtifacts(env, host, profiles)...)
 
-	if len(findings) == 0 {
+	if len(findings) == 0 && len(skipped) == 0 {
 		findings = append(findings, model.Finding{
 			ID:       "BOOT-007",
 			Category: model.CategoryBoot,
@@ -193,7 +200,7 @@ func CheckBootIntegrity(env sys.Env, host model.HostInfo) ([]model.Finding, []mo
 		})
 	}
 
-	return findings, nil
+	return findings, skipped
 }
 
 func checkStaleBootArtifacts(env sys.Env, host model.HostInfo, profiles []distros.Profile) []model.Finding {

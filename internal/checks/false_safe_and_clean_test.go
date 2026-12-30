@@ -82,6 +82,8 @@ func newHealthyLinuxEnv(osID, prettyName, kernel string) *sys.MockEnv {
 	env.Binaries["ss"] = "/usr/sbin/ss"
 	env.Binaries["ip"] = "/usr/sbin/ip"
 
+	env.Binaries["who"] = "/usr/bin/who"
+	env.Commands["who"] = sys.CmdResult{}
 	env.Dirs["/proc"] = []string{"100"}
 	env.Files["/proc/100/comm"] = "sshd\n"
 	env.Files["/proc/100/stat"] = makeProcStat(100, "sshd", 1, 500)
@@ -109,7 +111,7 @@ func newHealthyLinuxEnv(osID, prettyName, kernel string) *sys.MockEnv {
 		ExitCode: 0,
 		Stdout:   sshUnit + " enabled enabled\n",
 	}
-	env.Commands["systemctl show --property=NeedDaemonReload --value --type=service --state=running"] = sys.CmdResult{
+	env.Commands["systemctl show --property=NeedDaemonReload --value -- "+sshUnit] = sys.CmdResult{
 		ExitCode: 0,
 		Stdout:   "no\n",
 	}

@@ -5,7 +5,7 @@ Catch broken `/etc/fstab` entries, missing initramfs images, degraded RAID/ZFS p
 
 > Read-only checks · Single Go binary (Go 1.24 stdlib, zero third-party Go modules) · No CLI telemetry · MIT Licensed
 
-[Official Website](https://canireboot.com/) · [Proxmox VE Checklist](https://canireboot.com/proxmox) · [All 113 Checks](https://canireboot.com/checks) · [Releases](https://github.com/canireboot/rebootcheck/releases)
+[Official Website](https://canireboot.com/) · [Proxmox VE Checklist](https://canireboot.com/proxmox) · [Rule catalog](https://canireboot.com/checks) · [Releases](https://github.com/canireboot/rebootcheck/releases)
 
 ---
 
@@ -80,6 +80,8 @@ sudo rebootcheck --format markdown > change-ticket.md
 sudo rebootcheck --category drift,ordering,virtualization
 ```
 
+Incomplete required probes, including unrecognized cluster status, incomplete guest lists, and command deadlines or truncation, can raise `CAUTION`. Review skipped checks and warnings. A configured Ceph cluster needs separate monitor, placement group and local OSD evidence. The combined OSD stop query tests immediate availability and cannot establish long-term redundancy. Docker restart policies `no` and `on-failure` do not start a container on a daemon restart.
+
 ### 2. End-to-End Maintenance Safety (`check` → `snapshot` → `reboot` → `verify`)
 
 ```bash
@@ -95,6 +97,8 @@ sudo reboot
 # Step 4: After startup has settled, compare live state against the baseline
 sudo rebootcheck verify /var/tmp/pre.json
 ```
+
+A successful `snapshot` exit confirms that the file was written. Review stderr and the optional JSON `collection_errors` array before proceeding. If either inventory reports collection errors or the hostname changed, `verify` sets `incomplete`, reports the reasons, and exits 2. Missing or malformed snapshot metadata and unsupported schemas exit 3. Old snapshots cannot identify previously silent collection errors. When PID 1 identifies a different init system and no systemd runtime is present, the snapshot records `non_systemd_init` and verification explicitly excludes systemd services. A change of service manager makes the comparison incomplete. Compare the boot IDs separately when a reboot must be proven. A same-boot comparison can still pass.
 
 Follow `verify` with your application's own health checks: a listening port alone cannot prove whether a database query, replication stream, or HTTP transaction succeeds.
 
@@ -173,7 +177,7 @@ On pure Linux hosts, Proxmox checks stay silent. On Proxmox VE nodes, cluster an
 
 ## What It Checks (11 Modules · 113 Rules)
 
-Browse the complete, searchable catalog with stable rule anchors and source links at [canireboot.com/checks](https://canireboot.com/checks).
+Counts reflect this source revision. The [searchable rule catalog](https://canireboot.com/checks) lists release availability and links to the source for each rule.
 
 | Category | Module ID | Real-World Failure Modes Caught |
 | :--- | :--- | :--- |
@@ -182,7 +186,7 @@ Browse the complete, searchable catalog with stable rule anchors and source link
 | **Filesystem & Consumers** | `fs.fstab`, `fs.mounts`, `fs.space` | `/proc/self/mountinfo` escaped fields/mount-root/stacked mounts (`FS-016`), malformed `/etc/fstab` (`FS-001`), duplicate & systemd `.mount` override conflicts (`FS-002`), missing required local UUIDs (`FS-003`, crypttab- & alias-aware), network mount boot policy (`FS-005`), read-only degradation (`FS-006`), unpersisted mounts & source mismatches (`FS-007`/`FS-007B`), grouped Docker local bind & Proxmox LXC `mp<N>` consumer risks (`FS-015`), critical disk/inode exhaustion (`FS-009..011`), unpersisted swapfiles (`FS-013`), volatile `/dev/sd*` names (`FS-014`) |
 | **Boot & Kernel** | `boot.kernel` | Installed `vmlinuz-*` missing matching `initrd`/`initramfs`, empty `grub.cfg`, broken `systemd-boot`/BLS loader entries (`BOOT-004B`), removed `/lib/modules/<running-kernel>`, stale `initramfs`/`grub.cfg`, pending SELinux `/.autorelabel`, distro reboot flags |
 | **Storage** | `storage.raid_zfs` | Degraded `mdadm` arrays (`[U_]`), active RAID resync/recovery/reshape, ZFS `DEGRADED`/`FAULTED` pools, active ZFS scrub/resilver, `/etc/crypttab` LUKS volumes requiring interactive console passphrase |
-| **Services** | `services.systemd` | Active `dpkg`/`apt`/`dnf`/`dnf5`/`yum`/`pacman`/`zypper` upgrades, failed systemd units, running services disabled on boot, competing web servers, invalid `daemon.json`/`nginx -t`/`haproxy -c`, custom units missing `[Install] WantedBy=`, pending `daemon-reload` |
+| **Services** | `services.systemd` | Active `dpkg`/`apt`/`dnf`/`dnf5`/`yum`/`pacman`/`zypper` upgrades, failed systemd units, running services disabled on boot, inactive daemons still enabled at boot ([`SVC-009`](https://canireboot.com/checks#SVC-009)), competing web servers, invalid `daemon.json`/`nginx -t`/`haproxy -c`, custom units missing `[Install] WantedBy=`, pending `daemon-reload` |
 | **Network & SSH** | `network.access` | Broken `sshd_config` (`sshd -t`), `ssh.service` disabled on boot, unapplied Proxmox/Debian `/etc/network/interfaces.new`, duplicate `iface` stanzas, read-only `netplan get`, unpersisted runtime `sysctl`, active manual `iptables` rules, `cloud-init` overwrites |
 | **Corosync, Proxmox VE, Ceph & Containers** | `virt.proxmox_containers` | **Corosync**: weight-aware quorum prediction (`PVE-001`/`002`, `CORO-001`/`002`), voting weights (`CORO-003`), QDevice health & deciding-vote dual outcomes (`CORO-004`/`004B`), KNET redundant link failures (`CORO-005`), service health (`CORO-006`), dynamic/conflicting/inaccessible uncertainty (`CORO-007`). **Proxmox VE**: HA-managed vs unmanaged guests & `shutdown_policy` (`PVE-003`/`004`), boot order (`PVE-007`), LXC NFS bind mounts (`PVE-008`), HA Manager blockers (`PVE-009`). **Ceph**: `HEALTH_ERR` (`PVE-005`/`CEPH-001`), `noout` maintenance context (`PVE-006`/`CEPH-002`), independent MON quorum (`CEPH-003`), OSD/PG availability (`CEPH-004`), combined local `ceph osd ok-to-stop` (`CEPH-005`/`006`). **Containers**: Docker restart policies, Kubernetes `kubelet` |
 | **Live Workloads** | `workload.live` | Active backups (`pg_dump`, `vzdump`, `borg`, `restic`, `rsync`, `rclone`, `dd`), running stateful databases, high uncommitted dirty/writeback memory pages, multiple active SSH login sessions |

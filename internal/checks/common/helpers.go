@@ -1,7 +1,9 @@
 package common
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"path/filepath"
 	"regexp"
@@ -288,8 +290,18 @@ func ParseLiveIPv4Addrs(out string) map[string]bool {
 	return ips
 }
 
-// FindProcessesByComm scans /proc/<pid>/comm safely (read-only) for matching process names.
-func FindProcessesByComm(env sys.Env, targets []string) []string {
+func isZombie(status []byte) bool {
+	for _, line := range strings.Split(string(status), "\n") {
+		if state, ok := strings.CutPrefix(line, "State:"); ok {
+			fields := strings.Fields(state)
+			return len(fields) > 0 && fields[0] == "Z"
+		}
+	}
+	return false
+}
+
+// FindProcessesByComm scans /proc/<pid>/comm for matching process names. The boolean reports whether the inventory was readable.
+func FindProcessesByComm(env sys.Env, targets []string) ([]string, bool) {
 	targetSet := make(map[string]bool, len(targets))
 	for _, t := range targets {
 		targetSet[t] = true
@@ -297,9 +309,10 @@ func FindProcessesByComm(env sys.Env, targets []string) []string {
 
 	entries, err := env.ReadDirNames("/proc")
 	if err != nil {
-		return nil
+		return nil, false
 	}
 
+	readable, complete := false, true
 	found := make(map[string]int)
 	for _, entry := range entries {
 		if _, err := strconv.Atoi(entry); err != nil {
@@ -307,10 +320,20 @@ func FindProcessesByComm(env sys.Env, targets []string) []string {
 		}
 		commBytes, err := env.ReadFile(filepath.Join("/proc", entry, "comm"))
 		if err != nil {
+			// Processes can exit between listing /proc and reading comm.
+			if !errors.Is(err, fs.ErrNotExist) {
+				complete = false
+			}
 			continue
 		}
+		readable = true
 		comm := strings.TrimSpace(string(commBytes))
 		if targetSet[comm] {
+			// A zombie retains its name until reaped, but has already closed its
+			// files. Keep the match if the kernel state cannot be confirmed.
+			if status, err := env.ReadFile(filepath.Join("/proc", entry, "status")); err == nil && isZombie(status) {
+				continue
+			}
 			// On Debian/Ubuntu, unattended-upgrades.service keeps a permanent idle daemon
 			// running: `/usr/share/unattended-upgrades/unattended-upgrade-shutdown --wait-for-signal`.
 			// Its 15-byte /proc/<pid>/comm truncates to "unattended-upgr", matching active
@@ -342,7 +365,7 @@ func FindProcessesByComm(env sys.Env, targets []string) []string {
 			}
 		}
 	}
-	return result
+	return result, readable && complete
 }
 
 // ParseKVLine parses `key = value` config lines stripping comments and quotes.
