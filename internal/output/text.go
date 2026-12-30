@@ -182,7 +182,7 @@ func RenderVerifyText(w io.Writer, res model.VerifyResult, color bool) {
 
 	if res.Passed {
 		fmt.Fprintf(w, "Status: %s\n", c(ansiBgGrn+ansiBold, " VERIFIED — ALL BASELINE STATE RECOVERED "))
-		fmt.Fprintln(w, "All mounts, services, listening ports, guests, containers, and IPs matched the pre-reboot snapshot.")
+		fmt.Fprintln(w, "No regressions detected in the recorded inventories.")
 		if len(res.VerificationNotes) > 0 {
 			fmt.Fprintln(w)
 			fmt.Fprintln(w, c(ansiCyan+ansiBold, "Verification Notes / Limitations:"))
@@ -193,7 +193,11 @@ func RenderVerifyText(w io.Writer, res model.VerifyResult, color bool) {
 		return
 	}
 
-	fmt.Fprintf(w, "Status: %s\n\n", c(ansiBgRed+ansiBold, " REGRESSION DETECTED AFTER REBOOT "))
+	if res.Incomplete {
+		fmt.Fprintln(w, "Status: INCOMPLETE VERIFICATION — confirm inventory before interpreting differences")
+	} else {
+		fmt.Fprintf(w, "Status: %s\n\n", c(ansiBgRed+ansiBold, " REGRESSION DETECTED AFTER REBOOT "))
+	}
 
 	if len(res.MissingMounts) > 0 {
 		fmt.Fprintln(w, c(ansiRed+ansiBold, "Missing Mounts (absent at verification time — not proven permanent):"))

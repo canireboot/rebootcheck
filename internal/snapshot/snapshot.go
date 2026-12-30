@@ -13,6 +13,7 @@ import (
 
 	"github.com/canireboot/rebootcheck/internal/checks"
 	"github.com/canireboot/rebootcheck/internal/checks/common"
+	"github.com/canireboot/rebootcheck/internal/checks/proxmox"
 	"github.com/canireboot/rebootcheck/internal/model"
 	"github.com/canireboot/rebootcheck/internal/sys"
 )
@@ -20,21 +21,36 @@ import (
 // Capture collects a pre-reboot baseline snapshot of mounts, consumer binds, services, ports, guests, and IPs.
 func Capture(env sys.Env) model.Snapshot {
 	host := checks.InspectHost(env)
-	mountEntries, _, _ := common.ReadEffectiveMounts(env)
+	entries, _, err := common.ReadEffectiveMounts(env)
 	inv := common.ResolveDeviceAliases(env)
-
-	return model.Snapshot{
-		SchemaVersion:  "1.1",
-		CapturedAt:     time.Now().UTC(),
-		Host:           host,
-		Mounts:         collectMounts(env, mountEntries, inv),
-		ConsumerBinds:  collectConsumerBinds(env, host, mountEntries, inv),
-		ActiveServices: collectActiveServices(env),
-		ListeningPorts: collectListeningPorts(env),
-		RunningGuests:  collectRunningProxmoxGuests(env, host),
-		RunningDocker:  collectRunningDocker(env),
-		NetworkAddrs:   collectIPs(env),
+	snap := model.Snapshot{SchemaVersion: "1.1", CapturedAt: time.Now().UTC(), Host: host, Mounts: collectMounts(env, entries, inv)}
+	gap := func(reason string) { snap.CollectionErrors = append(snap.CollectionErrors, reason) }
+	if err != nil {
+		gap("mount inventory unavailable")
 	}
+	if host.BootID == "" {
+		gap("boot ID unavailable")
+	}
+	snap.ConsumerBinds = collectConsumerBinds(env, host, entries, inv, gap)
+	// A service inventory is inapplicable when another process is
+	// positively identified as PID 1 and no systemd runtime exists.
+	pid1, _ := env.ReadFile("/proc/1/comm")
+	if init := strings.TrimSpace(string(pid1)); init != "" && init != "systemd" && !env.IsDir("/run/systemd/system") {
+		snap.NonSystemdInit = init
+	} else {
+		snap.ActiveServices = collectActiveServices(env, gap)
+	}
+	snap.ListeningPorts = collectListeningPorts(env, gap)
+	if host.IsProxmox {
+		var skipped []model.SkippedItem
+		snap.RunningGuests, skipped = proxmox.RunningGuests(env)
+		for _, item := range skipped {
+			gap(item.Reason)
+		}
+	}
+	snap.RunningDocker = collectRunningDocker(env, gap)
+	snap.NetworkAddrs = collectIPs(env, gap)
+	return snap
 }
 
 // Save writes a Snapshot as pretty-printed JSON.
@@ -53,8 +69,36 @@ func Load(path string) (model.Snapshot, error) {
 	if err != nil {
 		return snap, err
 	}
-	err = json.Unmarshal(data, &snap)
-	return snap, err
+	if err := json.Unmarshal(data, &snap); err != nil {
+		return snap, err
+	}
+	if snap.SchemaVersion != "1.0" && snap.SchemaVersion != "1.1" {
+		return snap, fmt.Errorf("unsupported or missing snapshot schema %q", snap.SchemaVersion)
+	}
+	if strings.TrimSpace(snap.Host.Hostname) == "" || snap.CapturedAt.IsZero() {
+		return snap, fmt.Errorf("missing snapshot hostname or capture time")
+	}
+	// Empty inventories may be encoded as null. Absent fields indicate the wrong document type.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return snap, err
+	}
+	required := []string{"mounts"}
+	if snap.SchemaVersion == "1.1" {
+		required = append(required, "active_services", "listening_ports", "network_addrs")
+	}
+	for _, name := range required {
+		if _, ok := fields[name]; !ok {
+			return snap, fmt.Errorf("missing snapshot field %s", name)
+		}
+	}
+	if len(snap.Mounts)+len(snap.ActiveServices)+len(snap.ListeningPorts)+len(snap.RunningGuests)+len(snap.RunningDocker)+len(snap.NetworkAddrs) == 0 && len(snap.CollectionErrors) == 0 {
+		return snap, fmt.Errorf("snapshot has no usable inventories")
+	}
+	if snap.SchemaVersion == "1.1" && snap.Host.BootID == "" && len(snap.CollectionErrors) == 0 {
+		snap.CollectionErrors = append(snap.CollectionErrors, "Missing boot ID in schema 1.1 baseline")
+	}
+	return snap, nil
 }
 
 // Compare diffs a pre-reboot baseline snapshot against the current host state.
@@ -226,6 +270,23 @@ func Compare(baseline, current model.Snapshot) model.VerifyResult {
 		}
 	}
 
+	for _, reason := range baseline.CollectionErrors {
+		notes = append(notes, "Baseline: "+reason)
+	}
+	for _, reason := range current.CollectionErrors {
+		notes = append(notes, "Current: "+reason)
+	}
+	res.Incomplete = len(baseline.CollectionErrors) > 0 || len(current.CollectionErrors) > 0
+	if baseline.NonSystemdInit != current.NonSystemdInit {
+		res.Incomplete = true
+		notes = append(notes, "Service manager changed or cannot be matched to the baseline.")
+	} else if current.NonSystemdInit != "" {
+		notes = append(notes, fmt.Sprintf("PID 1 is %q. Systemd service verification is not applicable. Verify services managed by other supervisors separately.", current.NonSystemdInit))
+	}
+	if baseline.Host.Hostname != current.Host.Hostname {
+		res.Incomplete = true
+		notes = append(notes, "Hostname differs from the baseline. Confirm that both snapshots describe the same host.")
+	}
 	res.VerificationNotes = notes
 
 	blockingConsumerIssues := 0
@@ -235,7 +296,7 @@ func Compare(baseline, current model.Snapshot) model.VerifyResult {
 		}
 	}
 
-	res.Passed = len(res.MissingMounts) == 0 &&
+	res.Passed = !res.Incomplete && len(res.MissingMounts) == 0 &&
 		len(res.ChangedBackingMounts) == 0 &&
 		len(res.ReadOnlyMounts) == 0 &&
 		blockingConsumerIssues == 0 &&
@@ -357,8 +418,11 @@ func collectMounts(env sys.Env, entries []common.MountInfoEntry, inv common.Devi
 	return out
 }
 
-func collectConsumerBinds(env sys.Env, host model.HostInfo, entries []common.MountInfoEntry, inv common.DeviceInventory) []model.ConsumerBind {
-	consumers, _ := common.CollectStorageConsumers(env, host)
+func collectConsumerBinds(env sys.Env, host model.HostInfo, entries []common.MountInfoEntry, inv common.DeviceInventory, gap func(string)) []model.ConsumerBind {
+	consumers, notes := common.CollectStorageConsumers(env, host)
+	for _, note := range notes {
+		gap(note)
+	}
 	if len(consumers) == 0 {
 		return nil
 	}
@@ -386,12 +450,14 @@ func collectConsumerBinds(env sys.Env, host model.HostInfo, entries []common.Mou
 	return out
 }
 
-func collectActiveServices(env sys.Env) []string {
+func collectActiveServices(env sys.Env, gap func(string)) []string {
 	if _, err := env.LookPath("systemctl"); err != nil {
+		gap("systemctl unavailable")
 		return nil
 	}
 	res := env.RunCmd(4*time.Second, "systemctl", "list-units", "--type=service", "--state=running", "--no-legend", "--plain", "--no-pager")
 	if res.ExitCode != 0 {
+		gap("systemctl inventory failed")
 		return nil
 	}
 	var out []string
@@ -399,27 +465,41 @@ func collectActiveServices(env sys.Env) []string {
 		fields := strings.Fields(line)
 		if len(fields) > 0 && strings.HasSuffix(fields[0], ".service") {
 			out = append(out, fields[0])
+		} else if len(fields) > 0 {
+			gap("unrecognized systemctl service record")
+			break
 		}
 	}
 	sort.Strings(out)
 	return out
 }
 
-func collectListeningPorts(env sys.Env) []model.PortRecord {
+func collectListeningPorts(env sys.Env, gap func(string)) []model.PortRecord {
 	var out []model.PortRecord
 	seen := make(map[string]bool)
 
 	parseProcNet := func(path, proto string) {
 		raw, err := env.ReadFile(path)
-		if err != nil {
+		if err != nil || len(raw) == 0 {
+			if path != "/proc/net/tcp6" || !os.IsNotExist(err) {
+				gap("Cannot read " + path)
+			}
 			return
 		}
 		for idx, line := range strings.Split(string(raw), "\n") {
 			if idx == 0 {
+				if !strings.Contains(line, "local_address") {
+					gap("unrecognized header in " + path)
+					return
+				}
 				continue
 			}
 			fields := strings.Fields(line)
+			if len(fields) == 0 {
+				continue
+			}
 			if len(fields) < 4 {
+				gap("incomplete record in " + path)
 				continue
 			}
 			// State 0A == LISTEN
@@ -428,10 +508,12 @@ func collectListeningPorts(env sys.Env) []model.PortRecord {
 			}
 			addrPort := strings.Split(fields[1], ":")
 			if len(addrPort) != 2 {
+				gap("unrecognized socket address in " + path)
 				continue
 			}
-			portVal, err := strconv.ParseInt(addrPort[1], 16, 32)
-			if err != nil || portVal <= 0 {
+			portVal, err := strconv.ParseUint(addrPort[1], 16, 16)
+			if err != nil || portVal == 0 {
+				gap("invalid socket port in " + path)
 				continue
 			}
 			ipStr := decodeProcHexIP(addrPort[0])
@@ -476,52 +558,13 @@ func decodeProcHexIP(h string) string {
 	return h
 }
 
-func collectRunningProxmoxGuests(env sys.Env, host model.HostInfo) []model.GuestRecord {
-	if !host.IsProxmox {
-		return nil
-	}
-	var guests []model.GuestRecord
-	if _, err := env.LookPath("qm"); err == nil {
-		res := env.RunCmd(4*time.Second, "qm", "list")
-		if res.ExitCode == 0 {
-			for idx, line := range strings.Split(res.Stdout, "\n") {
-				if idx == 0 {
-					continue
-				}
-				fields := strings.Fields(line)
-				if len(fields) >= 3 && fields[2] == "running" {
-					guests = append(guests, model.GuestRecord{Type: "qemu", ID: fields[0], Name: fields[1]})
-				}
-			}
-		}
-	}
-	if _, err := env.LookPath("pct"); err == nil {
-		res := env.RunCmd(4*time.Second, "pct", "list")
-		if res.ExitCode == 0 {
-			for idx, line := range strings.Split(res.Stdout, "\n") {
-				if idx == 0 {
-					continue
-				}
-				fields := strings.Fields(line)
-				if len(fields) >= 2 && fields[1] == "running" {
-					name := fields[0]
-					if len(fields) >= 3 {
-						name = fields[len(fields)-1]
-					}
-					guests = append(guests, model.GuestRecord{Type: "lxc", ID: fields[0], Name: name})
-				}
-			}
-		}
-	}
-	return guests
-}
-
-func collectRunningDocker(env sys.Env) []string {
+func collectRunningDocker(env sys.Env, gap func(string)) []string {
 	if _, err := env.LookPath("docker"); err != nil {
 		return nil
 	}
 	res := env.RunCmd(4*time.Second, "docker", "ps", "--format", "{{.Names}}")
 	if res.ExitCode != 0 {
+		gap("docker inventory failed")
 		return nil
 	}
 	var out []string
@@ -535,26 +578,36 @@ func collectRunningDocker(env sys.Env) []string {
 	return out
 }
 
-func collectIPs(env sys.Env) []string {
+func collectIPs(env sys.Env, gap func(string)) []string {
 	if _, err := env.LookPath("ip"); err != nil {
+		gap("ip unavailable")
 		return nil
 	}
 	res := env.RunCmd(2*time.Second, "ip", "-o", "addr", "show", "scope", "global")
 	if res.ExitCode != 0 {
+		gap("ip inventory failed")
 		return nil
 	}
 	var ips []string
 	seen := make(map[string]bool)
 	for _, line := range strings.Split(res.Stdout, "\n") {
 		fields := strings.Fields(line)
+		valid := false
 		for i := 0; i < len(fields)-1; i++ {
 			if fields[i] == "inet" || fields[i] == "inet6" {
 				ip := fields[i+1]
+				if _, _, err := net.ParseCIDR(ip); err != nil {
+					continue
+				}
+				valid = true
 				if !seen[ip] {
 					seen[ip] = true
 					ips = append(ips, ip)
 				}
 			}
+		}
+		if len(fields) > 0 && !valid {
+			gap("unrecognized IP address record")
 		}
 	}
 	sort.Strings(ips)

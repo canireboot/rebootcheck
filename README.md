@@ -80,6 +80,8 @@ sudo rebootcheck --format markdown > change-ticket.md
 sudo rebootcheck --category drift,ordering,virtualization
 ```
 
+Incomplete required probes, including unrecognized cluster status, incomplete guest lists, and command deadlines or truncation, can raise `CAUTION`. Review skipped checks and warnings. A configured Ceph cluster needs separate monitor, placement group and local OSD evidence. The combined OSD stop query tests immediate availability and cannot establish long-term redundancy. Docker restart policies `no` and `on-failure` do not start a container on a daemon restart.
+
 ### 2. End-to-End Maintenance Safety (`check` → `snapshot` → `reboot` → `verify`)
 
 ```bash
@@ -95,6 +97,8 @@ sudo reboot
 # Step 4: After startup has settled, compare live state against the baseline
 sudo rebootcheck verify /var/tmp/pre.json
 ```
+
+A successful `snapshot` exit confirms that the file was written. Review stderr and the optional JSON `collection_errors` array before proceeding. If either inventory reports collection errors or the hostname changed, `verify` sets `incomplete`, reports the reasons, and exits 2. Missing or malformed snapshot metadata and unsupported schemas exit 3. Old snapshots cannot identify previously silent collection errors. When PID 1 identifies a different init system and no systemd runtime is present, the snapshot records `non_systemd_init` and verification explicitly excludes systemd services. A change of service manager makes the comparison incomplete. Compare the boot IDs separately when a reboot must be proven. A same-boot comparison can still pass.
 
 Follow `verify` with your application's own health checks: a listening port alone cannot prove whether a database query, replication stream, or HTTP transaction succeeds.
 

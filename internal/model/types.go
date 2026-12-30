@@ -141,16 +141,18 @@ type SkippedItem struct {
 
 // Snapshot captures pre-reboot state for automated post-reboot verification.
 type Snapshot struct {
-	SchemaVersion  string         `json:"schema_version"`
-	CapturedAt     time.Time      `json:"captured_at"`
-	Host           HostInfo       `json:"host"`
-	Mounts         []MountRecord  `json:"mounts"`
-	ConsumerBinds  []ConsumerBind `json:"consumer_binds,omitempty"`
-	ActiveServices []string       `json:"active_services"`
-	ListeningPorts []PortRecord   `json:"listening_ports"`
-	RunningGuests  []GuestRecord  `json:"running_guests,omitempty"`
-	RunningDocker  []string       `json:"running_docker,omitempty"`
-	NetworkAddrs   []string       `json:"network_addrs"`
+	NonSystemdInit   string         `json:"non_systemd_init,omitempty"`
+	CollectionErrors []string       `json:"collection_errors,omitempty"`
+	SchemaVersion    string         `json:"schema_version"`
+	CapturedAt       time.Time      `json:"captured_at"`
+	Host             HostInfo       `json:"host"`
+	Mounts           []MountRecord  `json:"mounts"`
+	ConsumerBinds    []ConsumerBind `json:"consumer_binds,omitempty"`
+	ActiveServices   []string       `json:"active_services"`
+	ListeningPorts   []PortRecord   `json:"listening_ports"`
+	RunningGuests    []GuestRecord  `json:"running_guests,omitempty"`
+	RunningDocker    []string       `json:"running_docker,omitempty"`
+	NetworkAddrs     []string       `json:"network_addrs"`
 }
 
 // MountRecord represents an active non-pseudo mountpoint using stable, non-secret identity.
@@ -226,6 +228,7 @@ type GuestRecord struct {
 
 // VerifyResult represents the diff between a pre-reboot snapshot and current post-reboot state.
 type VerifyResult struct {
+	Incomplete           bool                 `json:"incomplete,omitempty"`
 	ComparedAt           time.Time            `json:"compared_at"`
 	BaselineAt           time.Time            `json:"baseline_at"`
 	Hostname             string               `json:"hostname"`
